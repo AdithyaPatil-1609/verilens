@@ -43,6 +43,24 @@ def _b(name: str, default: str = "false") -> bool:
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "")
 OPENROUTER_BASE = os.getenv("OPENROUTER_BASE", "https://openrouter.ai/api/v1")
 QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen/qwen2.5-vl-72b-instruct")
+
+# Models to fall back to, in order, when the primary one is unavailable.
+#
+# OpenRouter routes to third-party providers, and a provider can rate-limit a
+# popular model at any moment - we hit exactly that: "qwen2.5-vl-72b-instruct
+# is temporarily rate-limited upstream", HTTP 429. Nothing was wrong with the
+# request. Depending on one model means somebody else's traffic spike decides
+# whether this project works, which is not a risk worth carrying into a live
+# demonstration. The smaller models are the same family and read a caption out
+# of a screenshot perfectly well.
+QWEN_FALLBACKS = [m.strip() for m in os.getenv(
+    "QWEN_FALLBACKS",
+    "qwen/qwen2.5-vl-32b-instruct,qwen/qwen2.5-vl-7b-instruct",
+).split(",") if m.strip()]
+
+# A 429 is usually brief, so wait and retry the same model once before
+# dropping down to a smaller one.
+QWEN_RETRY_SLEEP_S = float(os.getenv("QWEN_RETRY_SLEEP_S", "2.0"))
 # Cheaper fallbacks if credit runs low:
 #   qwen/qwen-2.5-vl-7b-instruct
 #   qwen/qwen2.5-vl-32b-instruct:free
@@ -64,7 +82,8 @@ ENABLE_MURIL = _b("ENABLE_MURIL", "true")
 
 # ------------------------------------------------------------------ Neo4j graph
 NEO4J_URI = os.getenv("NEO4J_URI", "")
-NEO4J_USER = os.getenv("NEO4J_USER", "neo4j")
+# Aura's downloaded credentials file writes NEO4J_USERNAME; accept both.
+NEO4J_USER = os.getenv("NEO4J_USER") or os.getenv("NEO4J_USERNAME") or "neo4j"
 NEO4J_PASSWORD = os.getenv("NEO4J_PASSWORD", "")
 ENABLE_GRAPH = _b("ENABLE_GRAPH", "true") and bool(NEO4J_URI)
 
@@ -78,15 +97,65 @@ REQUEST_TIMEOUT_S = float(os.getenv("REQUEST_TIMEOUT_S", "45"))
 
 # Domains we treat as credible sources of original context. Published on purpose
 # so the judgement is auditable rather than hidden - see the report.
+# How much we trust a domain to have published a photograph at the date it
+# claims. This is a judgement, not a fact, so it is in one place where it can be
+# defended, argued with and changed - rather than scattered through the code.
+#
+#   0.9-1.0  wire services and fact-checkers: their business is being first and
+#            being right, and they date and caption their own photographs
+#   0.8-0.9  established national outlets with a corrections policy
+#   0.7-0.8  stock libraries and reference sites: well dated, sometimes reused
+#   0.5-0.7  local and regional outlets
+#   0.15-0.3 platforms that host what other people upload. A photograph's
+#            appearance here says nothing about where it came from, and this is
+#            exactly where recycled photographs spread, so they must sit below
+#            CREDIBILITY_FLOOR and never win the earliest-source comparison.
 CREDIBLE_DOMAINS = {
-    "reuters.com": 1.0, "apnews.com": 1.0, "afp.com": 1.0, "bbc.com": 0.95,
-    "bbc.co.uk": 0.95, "thehindu.com": 0.9, "indianexpress.com": 0.9,
-    "ndtv.com": 0.85, "hindustantimes.com": 0.85, "timesofindia.indiatimes.com": 0.8,
-    "theguardian.com": 0.9, "nytimes.com": 0.9, "aljazeera.com": 0.85,
-    "pib.gov.in": 0.95, "altnews.in": 0.9, "boomlive.in": 0.9,
-    "factcheck.afp.com": 0.95, "wikipedia.org": 0.7, "commons.wikimedia.org": 0.8,
-    "gettyimages.com": 0.85, "shutterstock.com": 0.8, "flickr.com": 0.6,
+    # wire services
+    "reuters.com": 1.0, "apnews.com": 1.0, "afp.com": 1.0, "ap.org": 0.95,
+    "pti.in": 0.9, "aninews.in": 0.8,
+
+    # fact-checkers
+    "altnews.in": 0.9, "boomlive.in": 0.9, "factcheck.afp.com": 0.95,
+    "fullfact.org": 0.9, "snopes.com": 0.85, "politifact.com": 0.85,
+    "factcheck.org": 0.9, "thequint.com": 0.8, "factly.in": 0.85,
+    "vishvasnews.com": 0.8, "newschecker.in": 0.8,
+
+    # international outlets
+    "bbc.com": 0.95, "bbc.co.uk": 0.95, "theguardian.com": 0.9,
+    "nytimes.com": 0.9, "washingtonpost.com": 0.9, "aljazeera.com": 0.85,
+    "cnn.com": 0.8, "npr.org": 0.85, "dw.com": 0.85, "france24.com": 0.85,
+    "cbsnews.com": 0.8, "nbcnews.com": 0.8, "abcnews.go.com": 0.8,
+    "latimes.com": 0.8, "ft.com": 0.9, "economist.com": 0.9,
+
+    # Indian outlets
+    "thehindu.com": 0.9, "indianexpress.com": 0.9, "ndtv.com": 0.85,
+    "hindustantimes.com": 0.85, "timesofindia.indiatimes.com": 0.8,
+    "scroll.in": 0.8, "thewire.in": 0.8, "deccanherald.com": 0.8,
+    "livemint.com": 0.8, "business-standard.com": 0.8, "news18.com": 0.75,
+    "indiatoday.in": 0.75, "firstpost.com": 0.75, "telegraphindia.com": 0.8,
+    "newindianexpress.com": 0.8, "deccanchronicle.com": 0.75,
+    "thenewsminute.com": 0.75, "prajavani.net": 0.75, "vijaykarnataka.com": 0.7,
+
+    # government and reference
+    "pib.gov.in": 0.95, "wikipedia.org": 0.7, "commons.wikimedia.org": 0.8,
+
+    # stock libraries - well dated, but the same photo is licensed many times
+    "gettyimages.com": 0.85, "shutterstock.com": 0.8, "alamy.com": 0.8,
+    "apimages.com": 0.9, "istockphoto.com": 0.75, "flickr.com": 0.6,
+    "unsplash.com": 0.6, "pexels.com": 0.6,
+
+    # user-upload platforms: deliberately below CREDIBILITY_FLOOR
+    "youtube.com": 0.2, "facebook.com": 0.15, "x.com": 0.15,
+    "twitter.com": 0.15, "instagram.com": 0.15, "reddit.com": 0.2,
+    "pinterest.com": 0.15, "tiktok.com": 0.15, "quora.com": 0.2,
+    "medium.com": 0.3, "blogspot.com": 0.2, "wordpress.com": 0.25,
 }
+
+# Reading a publication date off the page itself (app/evidence.py).
+# Only undated pages at or above CREDIBILITY_FLOOR are fetched, in parallel.
+DATE_FETCH_LIMIT = int(os.getenv("DATE_FETCH_LIMIT", "6"))
+DATE_FETCH_TIMEOUT_S = float(os.getenv("DATE_FETCH_TIMEOUT_S", "5"))
 DEFAULT_CREDIBILITY = 0.35
 CREDIBILITY_FLOOR = float(os.getenv("CREDIBILITY_FLOOR", "0.5"))
 

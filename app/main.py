@@ -29,6 +29,24 @@ ALLOWED = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 app = FastAPI(title="VeriLens", version="0.1.0")
 
 
+@app.exception_handler(Exception)
+async def any_error(request: Request, exc: Exception):
+    """Always answer in JSON.
+
+    FastAPI's default 500 is the plain text "Internal Server Error", and the
+    page does response.json() on it, so a backend bug surfaced to the user as
+    `Unexpected token 'I'` - which says nothing about what actually broke. This
+    returns the real exception type and message so the screen tells you where
+    to look.
+    """
+    import traceback
+    traceback.print_exc()
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"{type(exc).__name__}: {exc}"[:400]},
+    )
+
+
 @app.get("/")
 async def index():
     return FileResponse(STATIC / "index.html")

@@ -56,24 +56,62 @@ def _parse_json(text: str) -> dict:
     return {}
 
 
+# Which model actually answered, so the page can say so instead of implying
+# the primary model was used when it was not.
+LAST_MODEL_USED = ""
+
+# Worth another attempt: the provider is busy or briefly broken, not refusing us.
+_RETRYABLE = {408, 409, 425, 429, 500, 502, 503, 504}
+
+
 async def _chat(messages: List[dict], max_tokens: int = 900) -> str:
+    """Ask Qwen, dropping to a smaller model rather than giving up.
+
+    Order: the primary model, retried once after a short pause because a 429 is
+    usually momentary, then each fallback in turn. A 401 or 402 means the key is
+    wrong or out of credit, and no amount of retrying fixes that, so those stop
+    immediately with the real message.
+    """
+    global LAST_MODEL_USED
+    import asyncio
     import httpx
-    payload = {
-        "model": config.QWEN_MODEL,
-        "messages": messages,
-        "max_tokens": max_tokens,
-        "temperature": 0.1,
-    }
+
+    chain = [config.QWEN_MODEL] + [m for m in config.QWEN_FALLBACKS
+                                   if m != config.QWEN_MODEL]
+    attempts: List[str] = []
+
     async with httpx.AsyncClient(timeout=config.REQUEST_TIMEOUT_S) as client:
-        r = await client.post(
-            f"{config.OPENROUTER_BASE}/chat/completions",
-            headers=_headers(),
-            json=payload,
-        )
-        if r.status_code >= 400:
-            raise QwenUnavailable(f"OpenRouter {r.status_code}: {r.text[:300]}")
-        data = r.json()
-    return data["choices"][0]["message"]["content"]
+        for i, model in enumerate(chain):
+            for attempt in (1, 2):          # one retry per model
+                try:
+                    r = await client.post(
+                        f"{config.OPENROUTER_BASE}/chat/completions",
+                        headers=_headers(),
+                        json={"model": model, "messages": messages,
+                              "max_tokens": max_tokens, "temperature": 0.1},
+                    )
+                except Exception as exc:    # noqa: BLE001 - network blip
+                    attempts.append(f"{model}: {type(exc).__name__}")
+                    break
+
+                if r.status_code < 400:
+                    LAST_MODEL_USED = model
+                    data = r.json()
+                    return data["choices"][0]["message"]["content"]
+
+                attempts.append(f"{model}: {r.status_code}")
+
+                if r.status_code in (401, 402, 403):
+                    raise QwenUnavailable(
+                        f"OpenRouter {r.status_code} - check OPENROUTER_API_KEY "
+                        f"and your credit balance: {r.text[:200]}")
+
+                if r.status_code in _RETRYABLE and attempt == 1 and i == 0:
+                    await asyncio.sleep(config.QWEN_RETRY_SLEEP_S)
+                    continue
+                break                        # move to the next model
+
+    raise QwenUnavailable("every Qwen model failed - " + "; ".join(attempts))
 
 
 def _data_url(image_bytes: bytes, mime: str = "image/jpeg") -> str:

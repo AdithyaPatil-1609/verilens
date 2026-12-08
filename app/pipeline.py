@@ -171,6 +171,13 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
         )
     timings["read_ms"] = int((time.perf_counter() - t) * 1000)
 
+    # Say which model actually answered. If the primary was rate-limited and a
+    # smaller one did the work, the report should not claim otherwise.
+    if vision.LAST_MODEL_USED:
+        degraded.append(f"model: {vision.LAST_MODEL_USED}")
+        if vision.LAST_MODEL_USED != config.QWEN_MODEL:
+            degraded.append(f"note: fell back from {config.QWEN_MODEL}")
+
     # second opinion on language, only when Qwen said plain English
     if read.language_code == "en-IN" and read.caption_text:
         lid = await translate.identify(read.caption_text)
@@ -219,17 +226,32 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
     # ---- step 5: explain
     explanation_en = build_explanation(verdict, earliest)
     t = time.perf_counter()
-    local, note = await translate.to_language(explanation_en, read.language_code)
-    if note:
-        degraded.append(note)
+    try:
+        local, note = await translate.to_language(explanation_en, read.language_code)
+        if note:
+            degraded.append(note)
+    except Exception as exc:                     # noqa: BLE001
+        # Translation is presentation, not evidence. If Sarvam is down the user
+        # still gets the verdict and the English explanation.
+        local = explanation_en
+        degraded.append(f"translate: failed ({type(exc).__name__}), English only")
     timings["translate_ms"] = int((time.perf_counter() - t) * 1000)
 
     # ---- step 6: record in the graph
+    #
+    # The graph is a record of what we decided, not an input to deciding it.
+    # A database that is slow, unreachable or mid-restart must never be able to
+    # take down a verdict we have already worked out - that would hand the whole
+    # answer to the least important service in the pipeline.
     check_id = uuid.uuid4().hex
-    reused = graph.record(check_id, image_hash, read, items, verdict, confidence)
-    gnote = graph.status_note()
-    if gnote:
-        degraded.append(gnote)
+    reused = 0
+    try:
+        reused = graph.record(check_id, image_hash, read, items, verdict, confidence)
+        gnote = graph.status_note()
+        if gnote:
+            degraded.append(gnote)
+    except Exception as exc:                     # noqa: BLE001
+        degraded.append(f"graph: write failed ({type(exc).__name__})")
 
     timings["total"] = int((time.perf_counter() - t0) * 1000)
     degraded.append(f"decider: {decider}")

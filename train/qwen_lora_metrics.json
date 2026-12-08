@@ -1,0 +1,86 @@
+{
+  "base_model": "Qwen/Qwen2.5-VL-3B-Instruct",
+  "method": "LoRA, rank 16, 4-bit base",
+  "dataset": "Fakeddit (Nakamura et al., LREC 2020)",
+  "n_train": 1350,
+  "n_test": 150,
+  "epochs": 2,
+  "trainable_parameters": 7372800,
+  "total_parameters": 2041397248,
+  "trainable_percent": 0.3612,
+  "before": {
+    "accuracy": 0.5533,
+    "macro_f1": 0.5276
+  },
+  "after": {
+    "accuracy": 0.8733,
+    "macro_f1": 0.8733
+  },
+  "macro_f1_gain": 0.3457,
+  "loss_curve": [
+    {
+      "step": 20,
+      "loss": 0.3053
+    },
+    {
+      "step": 40,
+      "loss": 0.2942
+    },
+    {
+      "step": 60,
+      "loss": 0.2807
+    },
+    {
+      "step": 80,
+      "loss": 0.2748
+    },
+    {
+      "step": 100,
+      "loss": 0.2663
+    },
+    {
+      "step": 120,
+      "loss": 0.2503
+    },
+    {
+      "step": 140,
+      "loss": 0.247
+    },
+    {
+      "step": 160,
+      "loss": 0.2373
+    },
+    {
+      "step": 180,
+      "loss": 0.1028
+    },
+    {
+      "step": 200,
+      "loss": 0.1183
+    },
+    {
+      "step": 220,
+      "loss": 0.1064
+    },
+    {
+      "step": 240,
+      "loss": 0.1095
+    },
+    {
+      "step": 260,
+      "loss": 0.1012
+    },
+    {
+      "step": 280,
+      "loss": 0.1037
+    },
+    {
+      "step": 300,
+      "loss": 0.1011
+    },
+    {
+      "step": 320,
+      "loss": 0.1025
+    }
+  ]
+}

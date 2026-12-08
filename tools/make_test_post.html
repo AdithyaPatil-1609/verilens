@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VeriLens — Test Post Builder</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --line:#272b35; --ink:#e8eaed;
+    --muted:#9aa2ae; --accent:#4a90d9; --ok:#3fb950; --warn:#d29922;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+       font:15px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+  .wrap{max-width:1080px;margin:0 auto;padding:28px 22px 60px}
+  h1{font-size:22px;margin:0 0 4px}
+  .sub{color:var(--muted);margin:0 0 24px;font-size:14px}
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:22px;align-items:start}
+  @media (max-width:880px){.cols{grid-template-columns:1fr}}
+  .panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px}
+  label{display:block;font-size:12px;letter-spacing:.06em;text-transform:uppercase;
+        color:var(--muted);margin:14px 0 6px}
+  label:first-of-type{margin-top:0}
+  input[type=text],textarea,select{width:100%;background:#0d0f14;color:var(--ink);
+    border:1px solid var(--line);border-radius:8px;padding:9px 11px;font:inherit}
+  textarea{resize:vertical;min-height:76px}
+  #drop{border:2px dashed var(--line);border-radius:10px;padding:26px 16px;text-align:center;
+        color:var(--muted);cursor:pointer;transition:.15s}
+  #drop:hover,#drop.over{border-color:var(--accent);color:var(--ink);background:#10141b}
+  #drop.has{padding:12px;border-style:solid}
+  .row{display:flex;gap:10px;flex-wrap:wrap;margin-top:18px}
+  button{background:var(--accent);color:#fff;border:0;border-radius:8px;
+         padding:10px 16px;font:inherit;font-weight:600;cursor:pointer}
+  button.ghost{background:transparent;color:var(--accent);border:1px solid var(--line)}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  canvas{max-width:100%;border-radius:10px;background:#0d0f14;display:block}
+  .hint{font-size:13px;color:var(--muted);margin-top:14px;line-height:1.6}
+  .hint b{color:var(--ink);font-weight:600}
+  ol{margin:8px 0 0;padding-left:20px}
+  ol li{margin:5px 0}
+  .flag{display:inline-block;padding:2px 7px;border-radius:5px;font-size:11px;
+        font-weight:700;letter-spacing:.04em}
+  .flag.ooc{background:#3d1d1d;color:#f0867d}
+  .flag.ok{background:#15301c;color:#5fd47c}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>Test Post Builder</h1>
+  <p class="sub">Wraps any photo in a realistic forwarded-message card so you can
+     feed VeriLens a controlled test where you already know the right answer.</p>
+
+  <div class="cols">
+    <div class="panel">
+      <label>Photo</label>
+      <div id="drop">
+        <div id="dropText">Drop an image here, or click to choose</div>
+        <canvas id="thumb" height="0" style="display:none;margin-top:10px"></canvas>
+      </div>
+      <input type="file" id="file" accept="image/*" hidden>
+
+      <label for="cap">Caption — write the claim being made</label>
+      <textarea id="cap">Massive flooding in Bengaluru this morning. Stay safe everyone 🙏</textarea>
+
+      <label for="who">Sender name</label>
+      <input type="text" id="who" value="Family Group">
+
+      <label for="style">Look</label>
+      <select id="style">
+        <option value="wa">WhatsApp forward</option>
+        <option value="tw">Twitter / X post</option>
+        <option value="plain">Plain photo + caption</option>
+      </select>
+
+      <label><input type="checkbox" id="fwd" checked style="width:auto;margin-right:7px">
+        Show “Forwarded many times”</label>
+
+      <div class="row">
+        <button id="dl" disabled>Download PNG</button>
+        <button class="ghost" id="copy" disabled>Copy to clipboard</button>
+      </div>
+
+      <div class="hint">
+        <b>Where to get a photo with a known date</b>
+        <ol>
+          <li>Open a news story from a past year — a 2018 flood, a 2019 protest.</li>
+          <li>Right-click its photo → <b>Save Image As…</b></li>
+          <li>Drop that file in above.</li>
+          <li>Write a caption claiming it happened <b>this week</b>.</li>
+        </ol>
+        The photo is genuinely old and genuinely online, so the correct verdict is
+        <span class="flag ooc">OUT_OF_CONTEXT</span> with the earliest source in that
+        original year. Use a photo published <i>today</i> with its real caption and the
+        answer flips to <span class="flag ok">IN_CONTEXT</span> — that is your control
+        test, and it is the one that proves the system is not simply shouting “fake”
+        at everything.
+      </div>
+    </div>
+
+    <div class="panel">
+      <label>Preview</label>
+      <canvas id="out" width="820" height="400"></canvas>
+      <div class="hint" id="status">Drop a photo to begin.</div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const out = $('out'), ctx = out.getContext('2d');
+  let img = null;
+
+  const W = 820, PAD = 26, CARD_X = 24;
+
+  function wrap(c, text, maxW){
+    const out = [];
+    text.split('\n').forEach(para => {
+      if (!para.trim()){ out.push(''); return; }
+      let line = '';
+      para.split(' ').forEach(word => {
+        const test = line ? line + ' ' + word : word;
+        if (c.measureText(test).width > maxW && line){ out.push(line); line = word; }
+        else line = test;
+      });
+      if (line) out.push(line);
+    });
+    return out;
+  }
+
+  function roundRect(c,x,y,w,h,r){
+    c.beginPath();
+    c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r);
+    c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath();
+  }
+
+  function draw(){
+    const style = $('style').value;
+    const cap   = $('cap').value;
+    const who   = $('who').value;
+    const fwd   = $('fwd').checked;
+
+    const cardW = W - CARD_X*2;
+    const innerW = cardW - PAD*2;
+
+    // measure the image box
+    let imgH = 0, imgW = innerW;
+    if (img){
+      imgH = Math.round(innerW * img.naturalHeight / img.naturalWidth);
+      const cap_ = 460;
+      if (imgH > cap_){ imgH = cap_; imgW = Math.round(cap_ * img.naturalWidth / img.naturalHeight); }
+    }
+
+    // measure the text
+    ctx.font = '17px -apple-system, Segoe UI, Roboto, sans-serif';
+    const lines = wrap(ctx, cap, innerW);
+    const lineH = 25;
+
+    let headH = style === 'plain' ? 0 : 46;
+    if (fwd && style === 'wa') headH += 22;
+
+    const H = PAD + headH + imgH + (imgH ? 16 : 0) + lines.length*lineH + PAD + 14;
+    out.width = W; out.height = H + 48;
+
+    // page background
+    ctx.fillStyle = style === 'wa' ? '#0b141a' : '#15202b';
+    if (style === 'plain') ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0,0,out.width,out.height);
+
+    // card
+    const cy = 24;
+    ctx.fillStyle = style === 'wa' ? '#1f2c33' : (style === 'tw' ? '#192734' : '#ffffff');
+    roundRect(ctx, CARD_X, cy, cardW, H, 14); ctx.fill();
+
+    let y = cy + PAD;
+
+    if (style !== 'plain'){
+      if (fwd && style === 'wa'){
+        ctx.font = 'italic 13px -apple-system, Segoe UI, Roboto, sans-serif';
+        ctx.fillStyle = '#8696a0';
+        ctx.fillText('↠  Forwarded many times', CARD_X+PAD, y+4);
+        y += 22;
+      }
+      ctx.font = '600 15px -apple-system, Segoe UI, Roboto, sans-serif';
+      ctx.fillStyle = style === 'wa' ? '#53bdeb' : '#ffffff';
+      ctx.fillText(who, CARD_X+PAD, y+14);
+      if (style === 'tw'){
+        const nw = ctx.measureText(who).width;
+        ctx.font = '15px -apple-system, Segoe UI, Roboto, sans-serif';
+        ctx.fillStyle = '#8899a6';
+        ctx.fillText('  @' + who.toLowerCase().replace(/[^a-z0-9]/g,'') + ' · 2h',
+                     CARD_X+PAD+nw, y+14);
+      }
+      y += 46;
+    }
+
+    if (img){
+      const ix = CARD_X + PAD + Math.round((innerW - imgW)/2);
+      ctx.save();
+      roundRect(ctx, ix, y, imgW, imgH, 8); ctx.clip();
+      ctx.drawImage(img, ix, y, imgW, imgH);
+      ctx.restore();
+      y += imgH + 16;
+    }
+
+    ctx.font = '17px -apple-system, Segoe UI, Roboto, sans-serif';
+    ctx.fillStyle = style === 'plain' ? '#111111' : '#e9edef';
+    lines.forEach(l => { ctx.fillText(l, CARD_X+PAD, y+17); y += lineH; });
+
+    if (style === 'wa'){
+      ctx.font = '12px -apple-system, Segoe UI, Roboto, sans-serif';
+      ctx.fillStyle = '#8696a0';
+      const t = new Date().toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+      const tw = ctx.measureText(t).width;
+      ctx.fillText(t, CARD_X + cardW - PAD - tw, y + 10);
+    }
+
+    $('dl').disabled = $('copy').disabled = !img;
+    $('status').textContent = img
+      ? 'Ready. Download the PNG and upload it at localhost:8000.'
+      : 'Drop a photo to begin.';
+  }
+
+  function load(file){
+    if (!file || !file.type.startsWith('image/')) return;
+    const fr = new FileReader();
+    fr.onload = e => {
+      const i = new Image();
+      i.onload = () => {
+        img = i;
+        $('drop').classList.add('has');
+        $('dropText').textContent = file.name + ' — click to replace';
+        draw();
+      };
+      i.src = e.target.result;
+    };
+    fr.readAsDataURL(file);
+  }
+
+  $('drop').onclick = () => $('file').click();
+  $('file').onchange = e => load(e.target.files[0]);
+  ['dragenter','dragover'].forEach(ev =>
+    $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.add('over'); }));
+  ['dragleave','drop'].forEach(ev =>
+    $('drop').addEventListener(ev, e => { e.preventDefault(); $('drop').classList.remove('over'); }));
+  $('drop').addEventListener('drop', e => load(e.dataTransfer.files[0]));
+
+  ['cap','who','style','fwd'].forEach(id => {
+    $(id).addEventListener('input', draw);
+    $(id).addEventListener('change', draw);
+  });
+
+  $('dl').onclick = () => {
+    out.toBlob(b => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(b);
+      a.download = 'verilens_test_post.png';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    }, 'image/png');
+  };
+
+  $('copy').onclick = () => {
+    out.toBlob(async b => {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({'image/png': b})]);
+        $('status').textContent = 'Copied. Paste it straight into the upload box.';
+      } catch (err) {
+        $('status').textContent = 'Clipboard blocked by the browser — use Download instead.';
+      }
+    }, 'image/png');
+  };
+
+  draw();
+})();
+</script>
+</body>
+</html>

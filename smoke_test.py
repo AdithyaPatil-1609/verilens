@@ -56,6 +56,69 @@ def _dates():
 check("parse_date handles four formats", _dates)
 
 
+def _iso_timestamps():
+    """The format every CMS actually emits.
+
+    Regression test. The pattern originally ended in \b, and there is no word
+    boundary between the "3" and the "T" in 2024-04-03T10:22:00Z, so every
+    machine-readable publication date on the web silently failed to parse.
+    Nothing crashed - dates just came back None, earliest_credible() could never
+    fire, and every verdict degraded to INSUFFICIENT_EVIDENCE.
+    """
+    assert parse_date("2024-04-03T10:22:00Z") == "2024-04-03", "iso Z"
+    assert parse_date("2024-04-03T10:22:00+05:30") == "2024-04-03", "iso offset"
+    assert parse_date("1998-01-01") is None, "before 2000 is implausible"
+
+
+check("parse_date handles ISO-8601 timestamps", _iso_timestamps)
+
+
+def _url_dates():
+    """News sites bury the date in the URL path, and Google Lens gives us the
+    URL even when it gives us nothing else."""
+    assert parse_date("https://indianexpress.com/article/india/2023/06/12/slug/") == "2023-06-12"
+    assert parse_date("https://www.thehindu.com/news/national/2024/04/story.ece") == "2024-04-01"
+    assert parse_date("https://www.bbc.com/news/world-asia-india-65312345") is None, "id is not a date"
+
+
+check("parse_date reads dates out of news URLs", _url_dates)
+
+
+def _page_dates():
+    from app.evidence import date_from_html
+    cases = [
+        ('{"datePublished":"2023-06-12T08:00:00+05:30"}', "2023-06-12"),
+        ('<meta property="article:published_time" content="2016-07-15T12:00:00Z">', "2016-07-15"),
+        ('<meta content="2024-04-03T01:00:00Z" property="article:published_time">', "2024-04-03"),
+        ("<meta name='pubdate' content='2020-02-24T09:00:00Z'>", "2020-02-24"),
+        ('<time datetime="2021-08-27">27 Aug 2021</time>', "2021-08-27"),
+        ("<html><body>nothing</body></html>", None),
+    ]
+    for html, want in cases:
+        got = date_from_html(html)
+        assert got == want, f"{html[:40]!r} -> {got}, wanted {want}"
+
+
+check("date_from_html reads the five common date metadata shapes", _page_dates)
+
+
+def _platforms_below_floor():
+    """A photograph showing up on YouTube or Facebook says nothing about where
+    it came from - those are where recycled photographs spread. They must sit
+    below CREDIBILITY_FLOOR so they can never win the earliest-source rule."""
+    from app import config
+    from app.evidence import credibility
+    for dom in ("youtube.com", "facebook.com", "x.com", "instagram.com",
+                "reddit.com", "pinterest.com"):
+        c = credibility(dom)
+        assert c < config.CREDIBILITY_FLOOR, f"{dom} scored {c}, floor is {config.CREDIBILITY_FLOOR}"
+    assert credibility("reuters.com") >= config.CREDIBILITY_FLOOR, "reuters must clear the floor"
+    assert credibility("fullfact.org") >= config.CREDIBILITY_FLOOR, "fact-checkers must clear the floor"
+
+
+check("upload platforms stay below the credibility floor", _platforms_below_floor)
+
+
 def _earliest():
     items = [
         Evidence(url="https://reuters.com/x", domain="reuters.com",
