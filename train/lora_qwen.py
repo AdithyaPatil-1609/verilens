@@ -148,18 +148,41 @@ def main() -> None:
           f"({100 * trainable / total:.3f}%)  <- quote this in the report")
 
     def build(row: Dict, with_answer: bool):
+        """Encode one example.
+
+        Returns (encoding, labels). labels is None when there is no answer.
+
+        The labels matter more than they look. A causal LM trained with
+        labels=input_ids learns to predict EVERY token: the image patches, the
+        instruction, the lot. Here the only token worth learning is the last
+        one - MATCHES or WRONG - which is about 1 in 500. Leave the rest
+        unmasked and 499/500ths of the gradient teaches Qwen to recite a prompt
+        it already produced, which is why the loss sits around 12 instead of
+        near 1. Masking the prompt with -100 points the whole update at the
+        single token the task is actually about.
+        """
         msgs = [{"role": "user", "content": [
             {"type": "image"},
             {"type": "text", "text": PROMPT.format(caption=row["caption"][:300])},
         ]}]
-        if with_answer:
-            msgs.append({"role": "assistant",
-                         "content": [{"type": "text", "text": ANSWER[row["label"]]}]})
-        text = proc.apply_chat_template(msgs, tokenize=False,
-                                        add_generation_prompt=not with_answer)
+        prompt_text = proc.apply_chat_template(msgs, tokenize=False,
+                                               add_generation_prompt=True)
         img = Image.open(row["image_path"]).convert("RGB")
         img.thumbnail((448, 448))
-        return proc(text=[text], images=[img], return_tensors="pt", padding=True)
+
+        if not with_answer:
+            return proc(text=[prompt_text], images=[img],
+                        return_tensors="pt", padding=True), None
+
+        full_text = prompt_text + ANSWER[row["label"]]
+        enc = proc(text=[full_text], images=[img],
+                   return_tensors="pt", padding=True)
+        n_prompt = proc(text=[prompt_text], images=[img],
+                        return_tensors="pt", padding=True)["input_ids"].shape[1]
+
+        labels = enc["input_ids"].clone()
+        labels[:, :n_prompt] = -100          # ignore everything but the answer
+        return enc, labels
 
     @torch.no_grad()
     def evaluate(rows: List[Dict]) -> Dict:
@@ -169,7 +192,8 @@ def main() -> None:
         fn = {k: 0 for k in ANSWER.values()}
         correct = 0
         for r in rows:
-            enc = build(r, with_answer=False).to(model.device)
+            enc, _ = build(r, with_answer=False)
+            enc = enc.to(model.device)
             out = model.generate(**enc, max_new_tokens=5, do_sample=False)
             gen = proc.batch_decode(out[:, enc["input_ids"].shape[1]:],
                                     skip_special_tokens=True)[0].strip().upper()
@@ -207,10 +231,11 @@ def main() -> None:
         running = 0.0
         for i, row in enumerate(train, 1):
             try:
-                enc = build(row, with_answer=True).to(model.device)
-                loss = model(**enc, labels=enc["input_ids"]).loss / args.accum
+                enc, labels = build(row, with_answer=True)
+                enc = enc.to(model.device)
+                loss = model(**enc, labels=labels.to(model.device)).loss / args.accum
                 loss.backward()
-                running += float(loss) * args.accum
+                running += float(loss.detach()) * args.accum
             except Exception as exc:         # noqa: BLE001
                 print(f"  skipped a row ({type(exc).__name__})")
                 continue

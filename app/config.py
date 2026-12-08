@@ -3,9 +3,34 @@ ever committed. Every external service has an off switch: if a key is missing
 the pipeline degrades instead of crashing."""
 
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
 
-load_dotenv()
+# Read .env first, then let .env.local override it. Two files because that is
+# the convention a lot of tooling uses, and because it is otherwise very easy
+# to put a key in one and spend twenty minutes wondering why the app cannot
+# see it. Whichever you edit, it is picked up.
+_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(_ROOT / ".env")
+
+# .env.local overrides, but ONLY where it actually has a value. A bare
+# "SERPAPI_KEY=" sitting in .env.local must not wipe out a real key in .env.
+_local = _ROOT / ".env.local"
+if _local.exists():
+    for _line in _local.read_text(encoding="utf-8").splitlines():
+        _line = _line.strip()
+        if not _line or _line.startswith("#") or "=" not in _line:
+            continue
+        _k, _, _v = _line.partition("=")
+        _v = _v.strip().strip('"').strip("'")
+        if _v:
+            os.environ[_k.strip()] = _v
+
+
+def env_files_loaded() -> list:
+    """Which env files actually exist - used by scripts/check_setup.py."""
+    return [f.name for f in (_ROOT / ".env", _ROOT / ".env.local") if f.exists()]
 
 
 def _b(name: str, default: str = "false") -> bool:
