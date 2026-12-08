@@ -1,0 +1,23 @@
+# never commit secrets
+.env
+.env.local
+.env.*.local
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# user uploads and generated artefacts
+uploads/
+train/data/
+train/raw/
+train/fusion_head.pt
+train/metrics.json
+train/muril_metrics.json
+train/muril_caption_clf/
+eval/results.json
+
+.DS_Store
+.idea/
+.vscode/

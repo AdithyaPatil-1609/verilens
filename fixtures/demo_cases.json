@@ -1,0 +1,4 @@
+{
+  "_README": "Safety net for the review. Map a phash to a full saved Result so a prepared demo image answers instantly even with no internet. To add one: run the real pipeline once with DEMO_MODE=false, copy the JSON response from the browser network tab, and paste it here under the phash printed in the server log.",
+  "_HOW_TO_GET_A_PHASH": "python -c \"import sys;sys.path.insert(0,'.');from app.graph import phash;print(phash(open('myimage.jpg','rb').read()))\""
+}
