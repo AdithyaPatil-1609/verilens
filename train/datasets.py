@@ -38,9 +38,13 @@ HERE = Path(__file__).resolve().parent
 DATA = HERE / "data"
 RAW = DATA / "raw"
 
+# VERITE now lives on Zenodo as a zip; the GitHub copy is under /VERITE and is
+# named VERITE_articles.csv. We try the zip first, then the raw files.
+VERITE_ZIP_URL = "https://zenodo.org/records/10474450/files/VERITE.zip?download=1"
 VERITE_CSV_URLS = [
-    "https://raw.githubusercontent.com/stevejpapad/image-text-verification/main/VERITE.csv",
-    "https://raw.githubusercontent.com/stevejpapad/image-text-verification/main/data/VERITE.csv",
+    "https://raw.githubusercontent.com/stevejpapad/image-text-verification/main/VERITE/VERITE.csv",
+    "https://raw.githubusercontent.com/stevejpapad/image-text-verification/main/VERITE/VERITE_articles.csv",
+    "https://raw.githubusercontent.com/stevejpapad/image-text-verification/master/VERITE/VERITE.csv",
 ]
 
 REGISTRY = {
@@ -89,13 +93,33 @@ def show_registry() -> None:
 
 
 def fetch_verite() -> Path:
-    """VERITE ships as a CSV of captions, image URLs and labels."""
+    """VERITE ships as a small CSV of captions, image URLs and labels."""
     import httpx
+    import io, zipfile
     RAW.mkdir(parents=True, exist_ok=True)
     target = RAW / "VERITE.csv"
     if target.exists() and target.stat().st_size > 1000:
         print(f"already have {target}")
         return target
+
+    # Zenodo zip first - this is the authors' current distribution
+    try:
+        print(f"trying Zenodo: {VERITE_ZIP_URL}")
+        r = httpx.get(VERITE_ZIP_URL, timeout=120, follow_redirects=True)
+        if r.status_code == 200 and len(r.content) > 5000:
+            zf = zipfile.ZipFile(io.BytesIO(r.content))
+            names = [n for n in zf.namelist()
+                     if n.lower().endswith(".csv") and "__MACOSX" not in n]
+            # prefer the main file over the articles index
+            names.sort(key=lambda n: ("articles" in n.lower(), len(n)))
+            if names:
+                target.write_bytes(zf.read(names[0]))
+                print(f"  extracted {names[0]} -> {target} "
+                      f"({target.stat().st_size // 1024} KB)")
+                return target
+            print(f"  zip had no CSV: {zf.namelist()[:6]}")
+    except Exception as exc:                 # noqa: BLE001
+        print(f"  Zenodo failed: {type(exc).__name__}")
 
     for url in VERITE_CSV_URLS:
         try:
@@ -109,9 +133,14 @@ def fetch_verite() -> Path:
             print(f"  failed: {type(exc).__name__}")
 
     raise SystemExit(
-        "\nCould not download VERITE automatically.\n"
-        "Get it by hand from  https://github.com/stevejpapad/image-text-verification\n"
-        f"and save VERITE.csv to  {target}\n")
+        "\nCould not download VERITE automatically.\n\n"
+        "Do it by hand - it is a 110 KB file:\n"
+        "  1. open  https://zenodo.org/records/10474450\n"
+        "  2. download VERITE.zip and unzip it\n"
+        f"  3. put the CSV at  {target}\n"
+        "  4. run this command again\n\n"
+        "VERITE is optional. Fakeddit is the dataset that matters:\n"
+        "  python3 -m train.fakeddit --rows 20000 --images\n")
 
 
 def normalise_verite(csv_path: Path) -> List[Dict]:
