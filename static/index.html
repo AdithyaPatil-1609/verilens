@@ -172,6 +172,12 @@
       <div id="evList"></div>
     </div>
 
+    <div class="card" id="claimCard" style="display:none">
+      <h3>What the news says about this claim</h3>
+      <p id="claimNote" style="color:var(--grey);font-size:14px;margin:0 0 10px"></p>
+      <div id="claimList"></div>
+    </div>
+
     <div class="card warn" id="reuseCard" style="display:none">
       <h3>This photo has been reused</h3>
       <p id="reuseTxt" style="margin:0;font-size:14.5px"></p>
@@ -335,11 +341,35 @@ function show(d){
       const a = document.createElement('a');
       a.className = 'ev'; a.href = e.url; a.target = '_blank'; a.rel = 'noopener';
       const earliest = d.earliest && d.earliest.url === e.url;
+      let match = '';
+      const det = e.match_detail ? ' (' + esc(e.match_detail) + ')' : '';
+      if (e.same_photo === true)  match = ' · <span style="color:#5fd47c">same photo' + det + '</span>';
+      else if (e.same_photo === false) match = ' · <span style="color:#f0867d">different photo' + det + '</span>';
       a.innerHTML = (earliest ? '<span class="pill">earliest trusted</span>' : '')
         + '<b>' + esc(e.title || e.url) + '</b>'
         + '<span>' + esc(e.domain) + (e.published ? ' · ' + e.published : ' · date unknown')
-        + ' · trust ' + e.credibility.toFixed(2) + '</span>';
+        + ' · trust ' + e.credibility.toFixed(2) + match + '</span>';
       list.appendChild(a);
+    });
+  }
+
+  // The claim, searched as text. Separate from the photo evidence on purpose:
+  // one answers where the picture came from, the other whether anybody
+  // reputable is reporting the story.
+  const cl = $('claimList'); cl.innerHTML = '';
+  const hasClaim = (d.claim_evidence && d.claim_evidence.length) || d.claim_note;
+  $('claimCard').style.display = hasClaim ? 'block' : 'none';
+  if (hasClaim){
+    $('claimNote').textContent = d.claim_note || '';
+    (d.claim_evidence || []).forEach(e => {
+      const a = document.createElement('a');
+      a.className = 'ev'; a.href = e.url; a.target = '_blank'; a.rel = 'noopener';
+      a.innerHTML = '<b>' + esc(e.title || e.url) + '</b>'
+        + '<span>' + esc(e.domain) + (e.published ? ' · ' + e.published : ' · date unknown')
+        + ' · trust ' + e.credibility.toFixed(2) + '</span>'
+        + (e.snippet ? '<span style="display:block;margin-top:4px;color:var(--grey)">'
+            + esc(e.snippet.slice(0,180)) + '</span>' : '');
+      cl.appendChild(a);
     });
   }
 

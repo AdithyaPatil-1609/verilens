@@ -1,4 +1,273 @@
 {
   "_README": "Safety net for the review. Map a phash to a full saved Result so a prepared demo image answers instantly even with no internet. To add one: run the real pipeline once with DEMO_MODE=false, copy the JSON response from the browser network tab, and paste it here under the phash printed in the server log.",
-  "_HOW_TO_GET_A_PHASH": "python -c \"import sys;sys.path.insert(0,'.');from app.graph import phash;print(phash(open('myimage.jpg','rb').read()))\""
+  "_HOW_TO_GET_A_PHASH": "python -c \"import sys;sys.path.insert(0,'.');from app.graph import phash;print(phash(open('myimage.jpg','rb').read()))\"",
+  "pc43973c63e3359c4": {
+    "verdict": "OUT_OF_CONTEXT",
+    "confidence": 0.95,
+    "headline": "Wrong story",
+    "explanation_en": "This photograph is real, but it does not belong to this story. It was already published by bbc.com on 16 August 2018, in a report titled “Kerala floods: Monsoon waters kill hundreds in Indian state”. The caption here describes a different event.",
+    "explanation_local": "",
+    "language_code": "en-IN",
+    "language_name": "English",
+    "read": {
+      "caption_text": "Massive flooding in Bengaluru this morning. Stay safe everyone 🙏",
+      "language_code": "en-IN",
+      "language_name": "English",
+      "scene": "The photograph shows several people wading through floodwaters. One person is being transported in a large metal container by others. The background includes lush greenery with large banana leaves, suggesting a tropical environment. There are no visible signs, vehicles, or specific architectural features indicating a particular location.",
+      "claimed_event": "The caption claims massive flooding occurred in Bengaluru this morning.",
+      "claimed_place": "Bengaluru",
+      "claimed_time": "this morning",
+      "notes": "The image appears to be forwarded many times, as indicated by the watermark. There are no other visible watermarks, crop marks, dates, or logos."
+    },
+    "evidence": [
+      {
+        "title": "Kerala floods: Monsoon waters kill hundreds in Indian state",
+        "url": "https://www.bbc.com/news/world-asia-india-45216671",
+        "domain": "bbc.com",
+        "snippet": "BBC",
+        "published": "2018-08-16",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSRpnRSsLJ4qYoayav7knrftFMSk_5jxFAOpw&s",
+        "credibility": 0.95,
+        "similarity": 0.9977834224700928,
+        "score": 0.976280882358551
+      },
+      {
+        "title": "How Indians are using social media to help flood-hit Kerala",
+        "url": "https://www.bbc.com/news/world-asia-india-45218556",
+        "domain": "bbc.com",
+        "snippet": "BBC",
+        "published": "2018-08-20",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTVF838fFu2tEFlSoGW6_tNRWC76T-AL9N3Gw&s",
+        "credibility": 0.95,
+        "similarity": 0.9975080490112305,
+        "score": 0.9761294269561768
+      },
+      {
+        "title": "Kerala rains | Live updates: Centre forms panel to ...",
+        "url": "https://www.thehindu.com/news/national/kerala/kerala-rain-floods-heavy-rain-red-alert-live-updates/article24700897.ece",
+        "domain": "thehindu.com",
+        "snippet": "The Hindu",
+        "published": "2018-08-16",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ2oVUikfQYOiUSRDSkvxDLgn3BJKi7Yp_bZQ&s",
+        "credibility": 0.9,
+        "similarity": 0.9975923001766205,
+        "score": 0.9536757650971414
+      },
+      {
+        "title": "India's Kerala state hit by worst flood in a century ...",
+        "url": "https://www.aljazeera.com/gallery/2018/8/19/indias-kerala-state-hit-by-worst-flood-in-a-century",
+        "domain": "aljazeera.com",
+        "snippet": "Al Jazeera",
+        "published": "2018-08-19",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcTNE5vBMH1sNE5Tk8z-PaSu1X1MYRnj-0l3FA&s",
+        "credibility": 0.85,
+        "similarity": 0.9978794157505035,
+        "score": 0.931333678662777
+      },
+      {
+        "title": "South India hit by flooding",
+        "url": "https://www.dw.com/en/south-india-hit-by-flooding/a-49964319",
+        "domain": "dw.com",
+        "snippet": "DW News",
+        "published": "2019-08-09",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSyPoDF6ba5ksgSZX6Gc1E2vLxkG7UnlhJ3aA&s",
+        "credibility": 0.85,
+        "similarity": 0.9978745877742767,
+        "score": 0.9313310232758523
+      }
+    ],
+    "earliest": {
+      "title": "Kerala floods: Monsoon waters kill hundreds in Indian state",
+      "url": "https://www.bbc.com/news/world-asia-india-45216671",
+      "domain": "bbc.com",
+      "snippet": "BBC",
+      "published": "2018-08-16",
+      "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSRpnRSsLJ4qYoayav7knrftFMSk_5jxFAOpw&s",
+      "credibility": 0.95,
+      "similarity": 0.9977834224700928,
+      "score": 0.976280882358551
+    },
+    "reused_count": 2,
+    "timings_ms": {
+      "read_ms": 7754,
+      "search_ms": 8954,
+      "score_ms": 3581,
+      "decide_ms": 3589,
+      "translate_ms": 0,
+      "total": 25853
+    },
+    "degraded": [
+      "model: qwen/qwen2.5-vl-72b-instruct",
+      "decider: qwen-zero-shot"
+    ],
+    "source": "fixture",
+    "_label": "OUT_OF_CONTEXT: Kerala 2018 photo, 'Bengaluru this morning' caption",
+    "_saved_from": "verilens_test_post.png"
+  },
+  "p962f61943ccb1b3c": {
+    "verdict": "OUT_OF_CONTEXT",
+    "confidence": 0.75,
+    "headline": "Wrong story",
+    "explanation_en": "This photograph is real and we found it on ddnews.gov.in, but that page does not say when it was published, so we cannot tell you the original date. What we can say is that the picture was already online before this post, and the caption here describes a different event. Reported by 3 source(s) we trust: bbc.com, reuters.com, timesofindia.indiatimes.com.",
+    "explanation_local": "",
+    "language_code": "en-IN",
+    "language_name": "English",
+    "read": {
+      "caption_text": "Breaking: PM Modi in emergency talks with Washington this afternoon over the new tariff decision. Forward to all groups 🙏",
+      "language_code": "en-IN",
+      "language_name": "English",
+      "scene": "Two men in formal attire sitting at a table with microphones and nameplates. There are flags, including the Indian flag, and various items like a bottle, glasses, and snacks on the table. The setting appears to be a formal meeting or conference room with other people partially visible in the background.",
+      "claimed_event": "PM Modi is in emergency talks with Washington over the new tariff decision.",
+      "claimed_place": "Washington",
+      "claimed_time": "this afternoon",
+      "notes": "The image includes a watermark indicating it was posted 2 hours ago.",
+      "photo_kind": "",
+      "photo_box": null
+    },
+    "evidence": [
+      {
+        "title": "US talking to India about Canada murder, no 'special ...",
+        "url": "https://www.reuters.com/world/biden-national-security-adviser-says-we-are-contact-with-india-canada-about-2023-09-21/",
+        "domain": "reuters.com",
+        "snippet": "Reuters",
+        "published": "2023-09-21",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRNyXzNNwUPeJ8FMwkQdCKm2cIYIU7TIBRqQw&s",
+        "credibility": 1.0,
+        "similarity": 0.9982121884822845,
+        "score": 0.9990167036652566,
+        "page_image": null,
+        "phash_distance": null,
+        "same_photo": false,
+        "match_detail": "6 raw matches"
+      },
+      {
+        "title": "G20 updates - November 18, 2024 | Reuters",
+        "url": "https://www.reuters.com/pictures/g20-updates-2024-11-18/",
+        "domain": "reuters.com",
+        "snippet": "Reuters",
+        "published": "2024-11-18",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcR62xMQigokoHNZNQHzscGUp9XLHHEjyIsuYQ&s",
+        "credibility": 1.0,
+        "similarity": 0.9971719980239868,
+        "score": 0.9984445989131927,
+        "page_image": null,
+        "phash_distance": null,
+        "same_photo": false,
+        "match_detail": "7/12 inliers (58% agree)"
+      },
+      {
+        "title": "PM Modi has farewell meeting with Biden​ capping four years ...",
+        "url": "https://ddnews.gov.in/en/pm-modi-has-farewell-meeting-with-biden-capping-four-years-of-cooperation/",
+        "domain": "ddnews.gov.in",
+        "snippet": "ddnews.gov.in",
+        "published": null,
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcSo4Yxt5eNs2H25osUyY5ejLoq4le8Smp8JZg&s",
+        "credibility": 0.9,
+        "similarity": 0.9984526038169861,
+        "score": 0.9541489320993424,
+        "page_image": null,
+        "phash_distance": null,
+        "same_photo": true,
+        "match_detail": "217/224 inliers (97% agree)"
+      },
+      {
+        "title": "Global South hit by food, fuel, fertiliser crises due to ...",
+        "url": "https://www.thehindu.com/news/national/global-south-hit-by-food-fuel-fertiliser-crisis-due-to-conflicts-pm-modi-at-g-20-summit/article68883476.ece",
+        "domain": "thehindu.com",
+        "snippet": "The Hindu",
+        "published": "2024-11-19",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcQ5X6vRwgIzJJAipxUllBVBzh3xddCwssuQrw&s",
+        "credibility": 0.9,
+        "similarity": 0.9973368644714355,
+        "score": 0.9535352754592896,
+        "page_image": "https://th-i.thgim.com/public/incoming/sdyf9i/article68883542.ece/alternates/LANDSCAPE_1200/PTI11_18_2024_000388A.jpg",
+        "phash_distance": null,
+        "same_photo": false,
+        "match_detail": "7 raw matches"
+      },
+      {
+        "title": "Can India mediate the conflict between Russia and the West?",
+        "url": "https://www.dw.com/en/can-india-mediate-the-conflict-between-russia-and-the-west/a-66812503",
+        "domain": "dw.com",
+        "snippet": "DW News",
+        "published": "2023-09-14",
+        "thumbnail": "https://encrypted-tbn0.gstatic.com/images?q=tbn:ANd9GcRqX5XecWShySHOS1PKEYZE43Ytkr7hA4kt1A&s",
+        "credibility": 0.85,
+        "similarity": 0.9976673126220703,
+        "score": 0.9312170219421387,
+        "page_image": "https://static.dw.com/image/66240011_6.jpg",
+        "phash_distance": null,
+        "same_photo": null,
+        "match_detail": ""
+      }
+    ],
+    "earliest": null,
+    "claim_evidence": [
+      {
+        "title": "US to cap India tariff at 17% if trade deal is reached, USTR ...",
+        "url": "https://www.reuters.com/world/india/us-cap-india-tariff-17-if-trade-deal-is-reached-ustr-says-2026-11-25/",
+        "domain": "reuters.com",
+        "snippet": "The US will cap the tariff imposed on Indian imports at 17% if a trade deal ​is struck between New Delhi and Washington, US Trade ...",
+        "published": "2026-11-25",
+        "thumbnail": null,
+        "credibility": 1.0,
+        "similarity": 0.0,
+        "score": 1.0,
+        "page_image": null,
+        "phash_distance": null,
+        "same_photo": null,
+        "match_detail": ""
+      },
+      {
+        "title": "India and US defer trade talks after Supreme Court's tariff ...",
+        "url": "https://www.bbc.com/news/articles/cp8r6g6mgjxo",
+        "domain": "bbc.com",
+        "snippet": "\"The two sides [India and the US] have decided to defer the talks until both sides are able to study the implications of recent developments,\" ...",
+        "published": "2026-02-23",
+        "thumbnail": null,
+        "credibility": 0.95,
+        "similarity": 0.0,
+        "score": 0.95,
+        "page_image": null,
+        "phash_distance": null,
+        "same_photo": null,
+        "match_detail": ""
+      },
+      {
+        "title": "India-US trade deal: Washington team in Delhi for talks ...",
+        "url": "https://timesofindia.indiatimes.com/business/india-business/india-us-trade-deal-washington-team-in-delhi-for-talks-amid-proposed-25-tariffs-on-indian-goods/articleshow/136284836.cms",
+        "domain": "timesofindia.indiatimes.com",
+        "snippet": "The proposed tariff rate could be reduced to 17% if India and the US sign a bilateral trade agreement. The USTR has proposed the duties under ...",
+        "published": "2026-11-30",
+        "thumbnail": null,
+        "credibility": 0.8,
+        "similarity": 0.0,
+        "score": 0.8,
+        "page_image": null,
+        "phash_distance": null,
+        "same_photo": null,
+        "match_detail": ""
+      }
+    ],
+    "claim_note": "Reported by 3 source(s) we trust: bbc.com, reuters.com, timesofindia.indiatimes.com.",
+    "reused_count": 1,
+    "timings_ms": {
+      "read_ms": 5072,
+      "search_ms": 4206,
+      "score_ms": 3264,
+      "decide_ms": 1742,
+      "translate_ms": 0,
+      "total": 15932
+    },
+    "degraded": [
+      "model: qwen/qwen2.5-vl-72b-instruct",
+      "photo match: 2 same, 4 different",
+      "claim: Reported by 3 source(s) we trust: bbc.com, reuters.com, timesofindia.indiatimes.com.",
+      "guard: photo confirmed on ddnews.gov.in but that page carries no date",
+      "decider: qwen-zero-shot"
+    ],
+    "source": "fixture",
+    "_label": "OOC: Kerala 2018 photo, Bengaluru caption",
+    "_saved_from": "verilens_test_post.png"
+  }
 }

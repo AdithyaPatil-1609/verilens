@@ -93,7 +93,7 @@ async def verify(request: Request,
     name = f"{uuid.uuid4().hex}{ALLOWED[file.content_type]}"
     (UPLOADS / name).write_bytes(data)
     import os
-    base = os.getenv("PUBLIC_BASE_URL", "").rstrip("/") or str(request.base_url).rstrip("/")
+    base = config.PUBLIC_BASE_URL or str(request.base_url).rstrip("/")
     image_url = f"{base}/uploads/{name}" if not base.startswith("http://localhost") else None
 
     try:

@@ -98,6 +98,29 @@ _PAGE_DATE_PATTERNS = [
 ]
 
 
+_OG_IMAGE_PATTERNS = [
+    re.compile(r'property=["\']og:image["\']\s+content=["\']([^"\']{8,600})["\']', re.I),
+    re.compile(r'content=["\']([^"\']{8,600})["\']\s+property=["\']og:image["\']', re.I),
+    re.compile(r'name=["\']twitter:image["\']\s+content=["\']([^"\']{8,600})["\']', re.I),
+]
+
+
+def image_from_html(html: str, base: str = "") -> Optional[str]:
+    """The main photograph a page declares for itself, via og:image."""
+    from urllib.parse import urljoin
+    for pat in _OG_IMAGE_PATTERNS:
+        m = pat.search(html)
+        if m:
+            u = m.group(1).strip().replace("&amp;", "&")
+            if u.startswith("//"):
+                u = "https:" + u
+            elif u.startswith("/") and base:
+                u = urljoin(base, u)
+            if u.startswith("http"):
+                return u
+    return None
+
+
 def date_from_html(html: str) -> Optional[str]:
     """Pull a publication date out of a page's own metadata."""
     for pat in _PAGE_DATE_PATTERNS:
@@ -128,7 +151,8 @@ async def enrich_dates(items: List[Evidence]) -> int:
 
     targets = sorted(
         (e for e in items
-         if not e.published and e.credibility >= config.CREDIBILITY_FLOOR),
+         if (not e.published or not e.page_image)
+         and e.credibility >= config.CREDIBILITY_FLOOR),
         key=lambda e: e.credibility, reverse=True,
     )[: config.DATE_FETCH_LIMIT]
     if not targets:
@@ -142,13 +166,80 @@ async def enrich_dates(items: List[Evidence]) -> int:
             try:
                 r = await client.get(e.url)
                 if r.status_code == 200:
-                    e.published = date_from_html(r.text[:80_000])
+                    head = r.text[:80_000]
+                    e.published = date_from_html(head)
+                    e.page_image = image_from_html(head, e.url)
             except Exception:                    # noqa: BLE001
                 pass                             # an undated page is not an error
 
         await asyncio.gather(*(one(e) for e in targets))
 
     return sum(1 for e in targets if e.published)
+
+
+async def verify_photos(query_bytes: bytes, items: List[Evidence],
+                        query_phash: str = "") -> int:
+    """Check which pages carry the SAME photograph, not just a similar one.
+
+    This is the fix for the worst failure this project had. Google Lens returns
+    "visual matches", and that includes different photographs of the same
+    subject. A BBC story published today used a photo of a politician; Lens
+    also returned two October articles about the same politician, with
+    different pictures. The oldest of those won the earliest-source rule, and
+    VeriLens announced with 100% confidence that today's genuine photograph had
+    been recycled. The evidence was real, the dates were real, and the
+    conclusion was completely wrong - because nothing had ever checked that the
+    "original" was the same picture.
+
+    So: download what each candidate page declares as its own main image,
+    perceptually hash it, and compare against the photograph we were asked
+    about. Same picture, or not. A page that fails the check can still be
+    shown as context, but it can no longer be called the origin.
+
+    Returns how many pages were confirmed to carry the same photograph.
+    """
+    import asyncio
+    import httpx
+
+    from . import imagematch
+
+    # Prefer Google's own thumbnail of the image it matched on that page.
+    #
+    # og:image is the wrong thing to compare against: it is the publisher's
+    # social card, often a different crop, and on a section page like
+    # "Europe | Latest News" it is just the outlet's logo. Comparing against it
+    # marked genuine matches as different photographs at distance 26-30, which
+    # is essentially noise. The Lens thumbnail IS the matched image, so it is
+    # the only fair comparison; og:image stays as a fallback.
+    targets = [e for e in items
+               if (e.thumbnail or e.page_image)
+               and e.credibility >= config.CREDIBILITY_FLOOR
+               ][: config.PHOTO_VERIFY_LIMIT]
+    if not targets or not query_bytes:
+        return 0
+
+    headers = {"User-Agent": "Mozilla/5.0 (compatible; VeriLens/1.0; mini-project)"}
+
+    async with httpx.AsyncClient(timeout=config.DATE_FETCH_TIMEOUT_S,
+                                 follow_redirects=True, headers=headers) as client:
+        async def one(e: Evidence) -> None:
+            try:
+                r = await client.get(e.thumbnail or e.page_image)
+                if r.status_code != 200 or len(r.content) < 1000:
+                    return
+                # Keypoint matching is CPU work, so keep it off the event
+                # loop or it serialises every other candidate.
+                same, detail = await asyncio.to_thread(
+                    imagematch.compare_or_hash, query_bytes, r.content,
+                    query_phash, config.SAME_PHOTO_BITS)
+                e.same_photo = same
+                e.match_detail = detail
+            except Exception:                 # noqa: BLE001
+                pass                          # unverified, not disproved
+
+        await asyncio.gather(*(one(e) for e in targets))
+
+    return sum(1 for e in targets if e.same_photo)
 
 
 async def _serpapi_lens(image_url: str) -> List[Evidence]:
@@ -181,7 +272,88 @@ async def _serpapi_lens(image_url: str) -> List[Evidence]:
     return out
 
 
-async def search(image_url: Optional[str], caption: str = "") -> Tuple[List[Evidence], List[str]]:
+async def _serpapi_web(query: str) -> List[Evidence]:
+    """An ordinary Google search through SerpAPI, for the claim text."""
+    import httpx
+    params = {
+        "engine": "google",
+        "q": query,
+        "api_key": config.SERPAPI_KEY,
+        "hl": "en",
+        "num": config.CLAIM_TOP_K,
+    }
+    async with httpx.AsyncClient(timeout=config.REQUEST_TIMEOUT_S) as client:
+        r = await client.get(config.SERPAPI_BASE, params=params)
+        r.raise_for_status()
+        data = r.json()
+
+    out: List[Evidence] = []
+    for m in (data.get("organic_results") or [])[: config.CLAIM_TOP_K]:
+        url = m.get("link") or ""
+        dom = domain_of(url)
+        out.append(Evidence(
+            title=m.get("title") or "",
+            url=url,
+            domain=dom,
+            snippet=(m.get("snippet") or "")[:400],
+            # a web result usually DOES carry a date, unlike a Lens match
+            published=parse_date(m.get("date"), m.get("snippet"), url),
+            credibility=credibility(dom),
+        ))
+    return out
+
+
+async def search_claim(claim: str, place: str = "") -> Tuple[List[Evidence], str]:
+    """Is anybody credible actually reporting this?
+
+    Returns (evidence, one-line note). Never raises.
+
+    This is the half a reverse image search cannot do. The photograph tells you
+    where the picture came from; it says nothing about whether the sentence
+    attached to it describes something that happened. A flood photograph is a
+    real flood photograph no matter which city the caption names.
+
+    Deliberately conservative about what it concludes. Silence is not proof of
+    falsehood - a genuine local event may simply not be covered in English, and
+    a very recent one may not be indexed yet. So the note reports what was
+    found, and the verdict rules never use absence of coverage on its own.
+    """
+    if not config.ENABLE_CLAIM_SEARCH:
+        return [], ""
+    if not config.SERPAPI_KEY:
+        return [], ""
+
+    q = " ".join(x for x in (claim, place) if x).strip()
+    if len(q) < 12:                      # nothing substantive to search for
+        return [], ""
+
+    try:
+        items = await _serpapi_web(q[:300])
+    except Exception as exc:             # noqa: BLE001
+        return [], f"claim search failed ({type(exc).__name__})"
+
+    for e in items:
+        e.score = e.credibility
+    trusted = sorted(
+        (e for e in items if e.credibility >= config.CREDIBILITY_FLOOR),
+        key=lambda e: e.credibility, reverse=True,
+    )[: config.CLAIM_KEEP]
+
+    if not items:
+        note = "No web results at all for this claim."
+    elif not trusted:
+        note = (f"{len(items)} pages mention this, but none from a source we "
+                f"rate as reliable.")
+    else:
+        names = ", ".join(sorted({e.domain for e in trusted})[:3])
+        note = f"Reported by {len(trusted)} source(s) we trust: {names}."
+
+    return trusted, note
+
+
+async def search(image_url: Optional[str], caption: str = "",
+                 query_phash: str = "",
+                 query_bytes: bytes = b"") -> Tuple[List[Evidence], List[str]]:
     """Returns (evidence, degraded_notes). Never raises - a search failure must
     degrade to INSUFFICIENT_EVIDENCE, not a 500 in the middle of a demo."""
     degraded: List[str] = []
@@ -207,6 +379,18 @@ async def search(image_url: Optional[str], caption: str = "") -> Tuple[List[Evid
     except Exception as exc:                      # noqa: BLE001 - demo safety
         degraded.append(f"search: date lookup failed ({type(exc).__name__})")
 
+    # Which of those pages actually show this photograph?
+    if query_bytes:
+        try:
+            same = await verify_photos(query_bytes, items, query_phash)
+            diff = sum(1 for e in items if e.same_photo is False)
+            if same or diff:
+                degraded.append(f"photo match: {same} same, {diff} different")
+            if diff and not same:
+                degraded.append("search: every checked page had a DIFFERENT photo")
+        except Exception as exc:                  # noqa: BLE001
+            degraded.append(f"photo match: failed ({type(exc).__name__})")
+
     return items, degraded
 
 
@@ -218,11 +402,46 @@ def rank(items: List[Evidence], keep: Optional[int] = None) -> List[Evidence]:
 
 
 def earliest_credible(items: List[Evidence]) -> Optional[Evidence]:
-    """The oldest page we are willing to trust. This is the single most important
-    rule in the project: the viral copy usually out-ranks the original, so we
-    rank by trust first and then take the earliest, never the most popular."""
+    """The oldest page we are willing to trust that carries THIS photograph.
+
+    Two rules, in order, and the order is the whole idea:
+
+    1. It must be the same picture. A page showing a different photograph of
+       the same person or place tells us nothing about where this one came
+       from, however old and however reputable it is. Pages that failed the
+       pHash check are excluded outright; pages we could not check are used
+       only when nothing was verifiable at all.
+    2. Among those, trust first, then oldest. The viral copy almost always
+       out-ranks the original in search results, so popularity is the wrong
+       signal - we take the earliest publication we are willing to believe.
+    """
     dated = [e for e in items
              if e.published and e.credibility >= config.CREDIBILITY_FLOOR]
     if not dated:
         return None
-    return sorted(dated, key=lambda e: e.published)[0]
+
+    # Once ANY page is confirmed to carry this photograph, only confirmed
+    # pages may decide where it came from.
+    #
+    # This is the rule that was missing. A Reuters article from September was
+    # named as the origin of a photograph taken in December, purely because it
+    # had a date and the BBC page that genuinely contained the picture - 97% of
+    # its keypoints in geometric agreement - did not. An unverified page must
+    # never outrank a verified one; a date is worthless if it belongs to a
+    # different photograph.
+    any_confirmed = any(e.same_photo is True for e in items)
+    if any_confirmed:
+        confirmed_dated = [e for e in dated if e.same_photo is True]
+        if confirmed_dated:
+            return sorted(confirmed_dated, key=lambda e: e.published)[0]
+        # We know which pages hold the photo, but none of them say when.
+        # That is honest ignorance, not evidence of recycling.
+        return None
+
+    # Nothing could be confirmed either way - no thumbnails, or the check
+    # failed. Fall back to unchecked pages, never to ones we actively found to
+    # hold a different photograph.
+    unchecked = [e for e in dated if e.same_photo is None]
+    if unchecked:
+        return sorted(unchecked, key=lambda e: e.published)[0]
+    return None

@@ -50,6 +50,25 @@ TEMPLATES = {
         "showing where this photograph first appeared, so we are not going to "
         "guess. Try a clearer screenshot, or check it by hand."
     ),
+    # No page older than the claim carries this photograph, but a trusted site
+    # does carry it. That is the positive case for IN_CONTEXT even when the
+    # confirming page carries no date of its own.
+    "NO_OLDER_COPY": (
+        "We found this exact photograph on {domain}, and we could not find any "
+        "older publication of it anywhere. Every earlier page we checked turned "
+        "out to use a different picture. So there is nothing to suggest this "
+        "photo has been taken from an older story.{claim}"
+    ),
+    # Used when the picture is a library portrait. Saying "we are not sure"
+    # and stopping would be useless to a reader; the useful thing is to say
+    # what we found and why it does not settle the question.
+    "PORTRAIT": (
+        "This is a photograph of a person, not of an event. {domain} was "
+        "already using it on {date}, but news outlets keep pictures of public "
+        "figures on file and reuse them for years, so an old photograph here "
+        "does not mean the story is wrong. We cannot judge this one from the "
+        "picture alone.{claim}"
+    ),
 }
 
 HEADLINES = {
@@ -59,32 +78,163 @@ HEADLINES = {
 }
 
 
-def build_explanation(verdict: str, earliest: Optional[Evidence]) -> str:
-    """Fills a fixed sentence with retrieved facts. Nothing here is generated."""
-    if verdict == "INSUFFICIENT_EVIDENCE" or earliest is None:
-        return TEMPLATES["INSUFFICIENT_EVIDENCE"]
-    about = f", in a report titled “{earliest.title.strip()}”" if earliest.title else ""
+def build_explanation(verdict: str, earliest: Optional[Evidence],
+                     portrait: bool = False, claim_note: str = "",
+                     confirmed_on: str = "") -> str:
+    """Fills a fixed sentence with retrieved facts. Nothing here is generated.
+
+    Every value substituted in came from a page we actually fetched. No model
+    writes a fact into this string, which is why a wrong answer can always be
+    traced to a wrong retrieval rather than to something invented.
+    """
+    if earliest is None and confirmed_on and verdict == "IN_CONTEXT":
+        claim = f" {claim_note}" if claim_note else ""
+        return TEMPLATES["NO_OLDER_COPY"].format(domain=confirmed_on, claim=claim)
+
+    if earliest is None and confirmed_on and verdict == "OUT_OF_CONTEXT":
+        claim = f" {claim_note}" if claim_note else ""
+        return (f"This photograph is real and we found it on {confirmed_on}, "
+                f"but that page does not say when it was published, so we "
+                f"cannot tell you the original date. What we can say is that "
+                f"the picture was already online before this post, and the "
+                f"caption here describes a different event.{claim}")
+
+    if earliest is None:
+        base = TEMPLATES["INSUFFICIENT_EVIDENCE"]
+        # We could not settle the photograph. The claim is a separate question
+        # with separate evidence, and reporting what we found there is far more
+        # use to a reader than a bare shrug.
+        return f"{base} {claim_note}" if claim_note else base
+
     try:
         date = datetime.strptime(earliest.published, "%Y-%m-%d").strftime("%d %B %Y")
     except (ValueError, TypeError):
         date = earliest.published or "an earlier date"
+
+    if portrait:
+        claim = f" {claim_note}" if claim_note else ""
+        return TEMPLATES["PORTRAIT"].format(
+            domain=earliest.domain or "another website", date=date, claim=claim)
+
+    if verdict == "INSUFFICIENT_EVIDENCE":
+        base = TEMPLATES["INSUFFICIENT_EVIDENCE"]
+        return f"{base} {claim_note}" if claim_note else base
+
+    about = f", in a report titled “{earliest.title.strip()}”" if earliest.title else ""
     return TEMPLATES[verdict].format(domain=earliest.domain or "another website",
                                      date=date, about=about)
 
 
 # --------------------------------------------------------------- the guard
 def apply_guard(verdict: str, confidence: float, items: List[Evidence],
-                earliest: Optional[Evidence]) -> Tuple[str, float, List[str]]:
-    """Can only make the answer more cautious. Never less."""
+                earliest: Optional[Evidence],
+                read: Optional[ImageRead] = None,
+                claim_support: int = 0) -> Tuple[str, float, List[str]]:
+    """Two powers, and only two.
+
+    1. It may lower confidence, or downgrade any verdict to
+       INSUFFICIENT_EVIDENCE. It may never raise confidence in an accusation
+       or turn uncertainty into a confident claim.
+
+    2. It may refuse an accusation whose precondition is false. OUT_OF_CONTEXT
+       asserts the photograph is OLDER than the story. If the earliest copy we
+       can find is from today, that assertion is not merely unsupported, it is
+       impossible - and the honest reading of our own evidence is that the
+       photo belongs to the story. That is the one place the verdict changes
+       direction, and it changes because the rule's own condition failed.
+
+    Everything else leaves the decider's answer alone.
+    """
     notes: List[str] = []
+
+    # A file photograph of a person is not evidence of anything.
+    #
+    # The core rule of this project is that a photograph older than the event
+    # it illustrates has been recycled. For a flood or a crash that holds. For
+    # a portrait it does not: every newsroom keeps library pictures of public
+    # figures and reuses them for years, entirely legitimately. We called an
+    # NDTV story out-of-context because its 2012 portrait of the subject was
+    # older than the news - the photo really was from 2012, and the rule was
+    # simply the wrong rule to apply to a face.
+    #
+    # So when the picture is a portrait and the only thing against it is age,
+    # we stop claiming it is out of context. We do not flip to IN_CONTEXT
+    # either, because the age told us nothing in the first place - and the
+    # guard's whole purpose is that it may only ever become less certain.
+    # Match loosely. photo_kind arrives as free text from a language model, so
+    # it comes back as "person_portrait", "person portrait", "portrait" or
+    # "Person Portrait" depending on the day. Matching the exact string meant
+    # the guard silently never fired.
+    kind = (read.photo_kind if read is not None else "") or ""
+    kind = kind.strip().lower().replace("-", "_").replace(" ", "_")
+    is_portrait = "portrait" in kind or kind.startswith("person")
+
+    if is_portrait and verdict == "OUT_OF_CONTEXT":
+        notes.append("guard: portrait photo - age does not prove recycling")
+        if claim_support:
+            notes.append(f"guard: claim reported by {claim_support} trusted source(s)")
+        return "INSUFFICIENT_EVIDENCE", min(confidence, 0.45), notes
 
     if not items:
         return "INSUFFICIENT_EVIDENCE", min(confidence, 0.4), \
                ["guard: no evidence at all"]
 
-    if earliest is None and verdict != "INSUFFICIENT_EVIDENCE":
-        notes.append("guard: no dated page from a source we trust")
-        return "INSUFFICIENT_EVIDENCE", min(confidence, 0.5), notes
+    if earliest is None:
+        # Did we at least confirm the photograph on a page we trust?
+        #
+        # A confirming page can legitimately carry no date - a section or index
+        # page has none. Treating that as "we found nothing" is wrong: we found
+        # the photograph on a trusted site, and every page older than the claim
+        # turned out to hold a DIFFERENT picture. Nothing there points at
+        # recycling, and answering "not sure" buries a real finding.
+        confirmed = [e for e in items if e.same_photo is True
+                     and e.credibility >= config.CREDIBILITY_FLOOR]
+        if confirmed:
+            # We know which trusted page carries this photograph; we just
+            # cannot date it. An undated page is NOT a recent page - the one
+            # that exposed this was a government page titled "farewell meeting
+            # with Biden capping four years", plainly old, with no date tag.
+            # Forcing IN_CONTEXT there overruled a correct accusation.
+            #
+            # So leave the verdict where the decider put it and only take the
+            # confidence down. The guard's rule is that it may never make an
+            # answer more certain; it says nothing about inventing one.
+            best = max(confirmed, key=lambda e: e.credibility)
+            notes.append(f"guard: photo confirmed on {best.domain} "
+                         f"but that page carries no date")
+            return verdict, min(confidence, 0.75), notes
+
+        if verdict != "INSUFFICIENT_EVIDENCE":
+            notes.append("guard: no dated page from a source we trust")
+            return "INSUFFICIENT_EVIDENCE", min(confidence, 0.5), notes
+
+    # If the only pages older than the claim carry a DIFFERENT photograph, the
+    # earliest-source rule is standing on nothing. Do not call that recycling.
+    checked = [e for e in items if e.same_photo is not None]
+    if (checked and not any(e.same_photo for e in checked)
+            and verdict == "OUT_OF_CONTEXT"):
+        notes.append("guard: no page was confirmed to carry this same photo")
+        return "INSUFFICIENT_EVIDENCE", min(confidence, 0.45), notes
+
+    # Out-of-context means the photograph is OLDER than the story it is being
+    # used for. If the earliest publication we can find is from today or
+    # yesterday, there is no older story for it to have been taken from - the
+    # accusation is not available, whatever the model thought.
+    #
+    # This was the last and silliest failure: the system found today's BBC
+    # article, confirmed the photograph on it at 96% geometric agreement, and
+    # then announced that the photo had "already been published" - on today's
+    # date - and was therefore recycled.
+    if verdict == "OUT_OF_CONTEXT" and earliest is not None and earliest.published:
+        try:
+            pub = datetime.strptime(earliest.published, "%Y-%m-%d").date()
+            age_days = (datetime.now().date() - pub).days
+        except (ValueError, TypeError):
+            age_days = None
+        if age_days is not None and age_days <= config.RECENT_PHOTO_DAYS:
+            notes.append(f"guard: earliest copy is {age_days} day(s) old - "
+                         f"too recent to be recycled")
+            return "IN_CONTEXT", min(max(confidence, 0.6), 0.85), notes
 
     best_cred = max((e.credibility for e in items), default=0.0)
     if best_cred < config.CREDIBILITY_FLOOR and verdict != "INSUFFICIENT_EVIDENCE":
@@ -173,6 +323,8 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
 
     # Say which model actually answered. If the primary was rate-limited and a
     # smaller one did the work, the report should not claim otherwise.
+    if read.photo_kind:
+        degraded.append(f"photo kind: {read.photo_kind}")
     if vision.LAST_MODEL_USED:
         degraded.append(f"model: {vision.LAST_MODEL_USED}")
         if vision.LAST_MODEL_USED != config.QWEN_MODEL:
@@ -186,8 +338,48 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
 
     # ---- step 2 + 3: evidence, then similarity
     t = time.perf_counter()
-    items, notes = await ev.search(image_url, read.caption_text)
+    # Search the photograph, not the screenshot around it.
+    #
+    # Qwen tells us where the photo sits inside the frame. If the screenshot is
+    # mostly headline text or app chrome, Lens can match nothing at all, so we
+    # write a cropped copy next to the original and search that instead. The
+    # crop is only used when it is plainly sane (see vision.crop_to_photo); the
+    # full image stays the fallback.
+    search_url = image_url
+    # Compare like with like. image_hash is the hash of the WHOLE screenshot -
+    # headline, chrome and all - while a news page's og:image is the bare
+    # photograph. Hashing the screenshot against a clean photo would never
+    # match, so once we have a crop we fingerprint that instead.
+    query_phash = image_hash
+    query_bytes = image_bytes
+    if image_url and read.photo_box:
+        cropped = vision.crop_to_photo(image_bytes, read.photo_box)
+        if cropped is not image_bytes and len(cropped) > 1000:
+            try:
+                uploads = Path(__file__).resolve().parent.parent / "uploads"
+                uploads.mkdir(exist_ok=True)
+                query_phash = graph.phash(cropped)
+                query_bytes = cropped
+                name = f"crop_{query_phash}.jpg"
+                (uploads / name).write_bytes(cropped)
+                search_url = image_url.rsplit("/", 1)[0] + "/" + name
+                degraded.append("search: cropped to the photograph")
+            except Exception as exc:         # noqa: BLE001
+                degraded.append(f"crop: failed ({type(exc).__name__}), using full image")
+
+    # Two independent questions, asked at the same time so the second one is
+    # effectively free in wall-clock terms:
+    #   where did this PHOTOGRAPH come from   -> reverse image search
+    #   is anyone credible reporting this CLAIM -> ordinary web search
+    (items, notes), (claim_items, claim_note) = await asyncio.gather(
+        ev.search(search_url, read.caption_text,
+                  query_phash=query_phash, query_bytes=query_bytes),
+        ev.search_claim(read.claimed_event or read.caption_text[:200],
+                        read.claimed_place or ""),
+    )
     degraded.extend(notes)
+    if claim_note:
+        degraded.append(f"claim: {claim_note}")
     timings["search_ms"] = int((time.perf_counter() - t) * 1000)
 
     t = time.perf_counter()
@@ -219,12 +411,20 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
         j = await vision.judge(read, items)
         verdict, confidence = j["verdict"], j["confidence"]
 
-    verdict, confidence, guard_notes = apply_guard(verdict, confidence, items, earliest)
+    verdict, confidence, guard_notes = apply_guard(
+        verdict, confidence, items, earliest,
+        read=read, claim_support=len(claim_items))
     degraded.extend(guard_notes)
     timings["decide_ms"] = int((time.perf_counter() - t) * 1000)
 
     # ---- step 5: explain
-    explanation_en = build_explanation(verdict, earliest)
+    is_portrait = any("portrait photo" in n for n in guard_notes)
+    _conf = [e for e in items if e.same_photo is True
+             and e.credibility >= config.CREDIBILITY_FLOOR]
+    explanation_en = build_explanation(
+        verdict, earliest, portrait=is_portrait, claim_note=claim_note,
+        confirmed_on=(max(_conf, key=lambda e: e.credibility).domain
+                      if _conf else ""))
     t = time.perf_counter()
     try:
         local, note = await translate.to_language(explanation_en, read.language_code)
@@ -267,6 +467,8 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
         read=read,
         evidence=items,
         earliest=earliest,
+        claim_evidence=claim_items,
+        claim_note=claim_note,
         reused_count=reused,
         timings_ms=timings,
         degraded=degraded,

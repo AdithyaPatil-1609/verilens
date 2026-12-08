@@ -71,6 +71,21 @@ SERPAPI_BASE = "https://serpapi.com/search"
 EVIDENCE_TOP_K = int(os.getenv("EVIDENCE_TOP_K", "20"))
 EVIDENCE_KEEP = int(os.getenv("EVIDENCE_KEEP", "5"))
 
+# Searching the CLAIM as text, separately from searching the photograph.
+#
+# A reverse image search answers "where did this photo come from". It cannot
+# answer "is this story true", because the words are not in the photograph.
+# So we also put the claim through an ordinary web search and look for credible
+# outlets reporting it. A claim that nobody reputable is carrying, attached to
+# a photograph from years ago, is a much stronger signal than either on its own.
+#
+# This doubles the searches per check, and SerpAPI's free tier is 100 a month,
+# so it has its own off switch.
+ENABLE_CLAIM_SEARCH = os.getenv("ENABLE_CLAIM_SEARCH", "true").strip().lower() \
+    in ("1", "true", "yes", "on")
+CLAIM_TOP_K = int(os.getenv("CLAIM_TOP_K", "10"))
+CLAIM_KEEP = int(os.getenv("CLAIM_KEEP", "4"))
+
 # ---------------------------------------------------------------- Sarvam (i18n)
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
 SARVAM_BASE = "https://api.sarvam.ai"
@@ -154,8 +169,28 @@ CREDIBLE_DOMAINS = {
 
 # Reading a publication date off the page itself (app/evidence.py).
 # Only undated pages at or above CREDIBILITY_FLOOR are fetched, in parallel.
+# The address the outside world can reach this app on. The reverse image
+# search API fetches the uploaded photo over the internet, so it cannot see
+# localhost - without a tunnel address here every verdict degrades to
+# INSUFFICIENT_EVIDENCE and the project looks broken when it is not.
+PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
+
 DATE_FETCH_LIMIT = int(os.getenv("DATE_FETCH_LIMIT", "6"))
 DATE_FETCH_TIMEOUT_S = float(os.getenv("DATE_FETCH_TIMEOUT_S", "5"))
+
+# Confirming a candidate page really carries the SAME photograph.
+# SAME_PHOTO_BITS is a Hamming distance on the 64-bit perceptual hash. Around
+# 8 tolerates resizing, re-compression and the quality loss of being forwarded
+# repeatedly, while still separating two different photographs of the same
+# person - which is exactly the confusion that produced a confident wrong
+# answer before this check existed.
+PHOTO_VERIFY_LIMIT = int(os.getenv("PHOTO_VERIFY_LIMIT", "6"))
+SAME_PHOTO_BITS = int(os.getenv("SAME_PHOTO_BITS", "12"))
+
+# How recent an "earliest publication" has to be before the out-of-context
+# accusation stops making sense. A photo whose first known appearance is
+# within this many days has no older story to have been taken from.
+RECENT_PHOTO_DAYS = int(os.getenv("RECENT_PHOTO_DAYS", "2"))
 DEFAULT_CREDIBILITY = 0.35
 CREDIBILITY_FLOOR = float(os.getenv("CREDIBILITY_FLOOR", "0.5"))
 

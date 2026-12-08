@@ -114,6 +114,56 @@ async def _chat(messages: List[dict], max_tokens: int = 900) -> str:
     raise QwenUnavailable("every Qwen model failed - " + "; ".join(attempts))
 
 
+def crop_to_photo(image_bytes: bytes, box) -> bytes:
+    """Cut a screenshot down to just the photograph inside it.
+
+    Reverse image search matches on the whole picture. A forwarded screenshot
+    is a photograph surrounded by headline text, app chrome and flat colour,
+    and that surrounding material changes the composition enough that Google
+    Lens can return nothing at all - which is exactly what happened on an NDTV
+    screenshot where the headline filled almost half the frame. Searching the
+    photograph on its own is the difference between five sources and zero.
+
+    Qwen gives us the box; this only trusts it when it looks sane. A box that
+    is tiny, inverted or covers nearly everything is more likely a hallucinated
+    number than a real crop, and the cost of a bad crop is searching the wrong
+    picture, so in that case we keep the original.
+
+    Returns the original bytes unchanged whenever cropping is not clearly safe.
+    """
+    if not box or len(box) != 4:
+        return image_bytes
+    try:
+        x0, y0, x1, y1 = (float(v) for v in box)
+    except (TypeError, ValueError):
+        return image_bytes
+
+    if not (0 <= x0 < x1 <= 1 and 0 <= y0 < y1 <= 1):
+        return image_bytes
+
+    w, h = x1 - x0, y1 - y0
+    if w < 0.2 or h < 0.2:               # implausibly small
+        return image_bytes
+    if w * h > 0.90:                     # barely a crop; not worth the risk
+        return image_bytes
+
+    try:
+        import io
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(image_bytes))
+        im.load()
+        W, H = im.size
+        px = (int(x0 * W), int(y0 * H), int(x1 * W), int(y1 * H))
+        if px[2] - px[0] < 64 or px[3] - px[1] < 64:   # too small to search
+            return image_bytes
+        out = io.BytesIO()
+        im.convert("RGB").crop(px).save(out, format="JPEG", quality=92)
+        return out.getvalue()
+    except Exception:                    # noqa: BLE001
+        return image_bytes
+
+
 def _data_url(image_bytes: bytes, mime: str = "image/jpeg") -> str:
     return f"data:{mime};base64,{base64.b64encode(image_bytes).decode()}"
 
@@ -130,7 +180,9 @@ Return STRICT JSON with exactly these keys and nothing else:
   "claimed_event": "what the caption claims is happening, in English, one sentence",
   "claimed_place": "the place the caption claims, in English, or null",
   "claimed_time":  "the time the caption claims, e.g. 'yesterday', 'today', '2026', or null",
-  "notes":         "anything odd: watermarks, crop marks, a visible date, another outlet's logo"
+  "notes":         "anything odd: watermarks, crop marks, a visible date, another outlet's logo",
+  "photo_kind":    "one of: person_portrait | event_scene | object_or_other. Use person_portrait when the photograph is mainly one or more people posed, speaking, or photographed head-and-shoulders - the kind of library picture a newspaper keeps on file and reuses for years. Use event_scene when it shows something happening: a flood, a crowd, a fire, a crash, damage, a protest.",
+  "photo_box":     "[x0, y0, x1, y1] of the MAIN PHOTOGRAPH only, as fractions of width and height between 0 and 1, excluding headline text, captions, app chrome, borders and whitespace. Use null if the whole image is already just the photograph."
 }
 
 If the caption is written in Latin letters but is really an Indian language \

@@ -316,3 +316,147 @@ if fails:
     print(f"{len(fails)} FAILED: {', '.join(fails)}")
     sys.exit(1)
 print("all checks passed")
+
+def _crop_guards():
+    """crop_to_photo must keep the original whenever the box looks wrong.
+
+    Qwen returns these coordinates as free text, so they can be hallucinated,
+    inverted or nonsense. Cropping on a bad box means reverse-searching the
+    wrong picture, which is worse than not cropping at all - so every doubtful
+    case falls back to the full image.
+    """
+    import io
+    from PIL import Image
+    from app.vision import crop_to_photo
+
+    im = Image.new("RGB", (800, 600), (30, 30, 30))
+    for x in range(0, 800, 3):
+        for y in range(0, 400, 3):
+            im.putpixel((x, y), ((x * 7) % 256, (y * 11) % 256, 90))
+    buf = io.BytesIO(); im.save(buf, "PNG")
+    shot = buf.getvalue()
+
+    bad = {
+        "None":        None,
+        "short":       [0.1, 0.2],
+        "non-numeric": ["a", "b", "c", "d"],
+        "inverted":    [0.8, 0.1, 0.2, 0.9],
+        "out of range":[-0.1, 0.0, 1.2, 1.0],
+        "too narrow":  [0.40, 0.0, 0.50, 1.0],
+        "too short":   [0.0, 0.40, 1.0, 0.50],
+        "96% of frame":[0.0, 0.0, 0.99, 0.97],
+    }
+    for why, box in bad.items():
+        assert crop_to_photo(shot, box) is shot, f"{why}: should not have cropped"
+
+    out = crop_to_photo(shot, [0.0, 0.0, 1.0, 0.666])
+    assert out is not shot, "a sane box should crop"
+    w, h = Image.open(io.BytesIO(out)).size
+    assert w == 800 and 390 <= h <= 405, f"cropped to {w}x{h}, expected ~800x400"
+
+    assert crop_to_photo(b"not an image", [0, 0, 1, 0.6]) == b"not an image", \
+        "unreadable bytes must come back untouched, not raise"
+
+
+check("crop_to_photo refuses implausible boxes", _crop_guards)
+
+
+def _portrait_guard():
+    """A library portrait must not be called out-of-context just for being old.
+
+    Regression test for a real false positive: an NDTV story about Hafiz Saeed
+    used a 2012 BBC portrait, and the pipeline called the story recycled. The
+    photo really was from 2012 - but "older than the event" only means
+    recycling for a picture OF the event. A face stays the same face.
+    """
+    from app.pipeline import apply_guard
+    from app.schemas import Evidence, ImageRead
+
+    old = Evidence(title="Hafiz Saeed: Pakistan's $10m bounty man", url="https://bbc.com/x",
+                   domain="bbc.com", published="2012-04-04", credibility=0.95,
+                   similarity=0.9)
+
+    portrait = ImageRead(photo_kind="person_portrait", caption_text="declared fugitive")
+    v, c, notes = apply_guard("OUT_OF_CONTEXT", 0.9, [old], old,
+                              read=portrait, claim_support=3)
+    assert v == "INSUFFICIENT_EVIDENCE", f"portrait still called {v}"
+    assert c <= 0.45, f"confidence {c} should have been capped"
+    assert any("portrait" in n for n in notes), "should say why"
+
+    # an EVENT photo with the same evidence must still be flagged
+    scene = ImageRead(photo_kind="event_scene", caption_text="flooding today")
+    v2, c2, _ = apply_guard("OUT_OF_CONTEXT", 0.9, [old], old,
+                            read=scene, claim_support=3)
+    assert v2 == "OUT_OF_CONTEXT", f"event photo was wrongly spared: {v2}"
+    assert c2 == 0.9, "event photo confidence should be untouched"
+
+    # the guard may never make an answer MORE confident
+    v3, c3, _ = apply_guard("IN_CONTEXT", 0.8, [old], old,
+                            read=portrait, claim_support=0)
+    assert v3 == "IN_CONTEXT" and c3 == 0.8, "guard must not touch IN_CONTEXT here"
+
+
+check("guard spares portraits but not event photos", _portrait_guard)
+
+
+def _orb_separates():
+    """Same photograph vs different photograph, under crop + resize + re-encode.
+
+    This replaced perceptual hashing for source verification. On a real case
+    pHash gave distance 20 and 28 for pages carrying the SAME photo and 30 for
+    one carrying a different photo - no threshold separates those, and the
+    pipeline confidently called a genuine BBC photo recycled.
+
+    ORB describes local corners and then RANSAC demands that the matches agree
+    on one geometric transform. Two views of one photograph agree; two
+    different photographs do not.
+    """
+    import io, random
+    from PIL import Image, ImageDraw
+    from app import imagematch
+
+    if not imagematch.available():
+        print("      (opencv not installed - skipped)")
+        return
+
+    def scene(seed):
+        r = random.Random(seed)
+        img = Image.new("RGB", (900, 600), (205, 205, 205))
+        d = ImageDraw.Draw(img)
+        for _ in range(140):
+            x, y = r.randint(0, 880), r.randint(0, 580)
+            c = (r.randint(0, 255), r.randint(0, 255), r.randint(0, 255))
+            d.rectangle([x, y, x + r.randint(8, 60), y + r.randint(8, 60)], fill=c)
+        # Place the figures differently per seed. An earlier version of this
+        # test drew them at identical coordinates in both scenes, so the two
+        # "different" images really did share geometry - ORB found 20
+        # consistent inliers and was right to.
+        for i in range(3):
+            x = r.randint(40, 700)
+            y = r.randint(120, 380)
+            d.ellipse([x, y, x + 140, y + 160], fill=(222, 190, 160))
+        return img
+
+    def jpg(img, q=80):
+        b = io.BytesIO(); img.convert("RGB").save(b, "JPEG", quality=q)
+        return b.getvalue()
+
+    base = scene(1)
+    query = jpg(base.crop((40, 20, 870, 560)).resize((620, 404)), 85)
+
+    same, detail = imagematch.compare(query, jpg(base.resize((300, 200)), 60))
+    assert same is True, f"same photo rejected ({detail})"
+
+    same, detail = imagematch.compare(
+        query, jpg(base.crop((150, 80, 760, 520)).resize((400, 288)), 55))
+    assert same is True, f"same photo, tighter crop, rejected ({detail})"
+
+    same, detail = imagematch.compare(query, jpg(scene(2).resize((300, 200)), 60))
+    assert same is False, f"different photo accepted ({detail})"
+
+    # A flat logo has nothing to match on. "Cannot tell" must not become "no".
+    same, _ = imagematch.compare(query, jpg(Image.new("RGB", (300, 200), "white")))
+    assert same is None, "a featureless image must be undecidable, not a rejection"
+
+
+check("ORB separates same photo from merely similar", _orb_separates)
