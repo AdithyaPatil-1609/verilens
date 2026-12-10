@@ -151,8 +151,9 @@ CREATE (ck:Check {id: $check_id, at: $now, verdict: $verdict,
                   confidence: $confidence, language: $language})
 MERGE (ck)-[:OF_PHOTO]->(ph)
 
-MERGE (cl:Claim {text: $claim_text})
-  ON CREATE SET cl.language = $language, cl.first_seen = $now
+MERGE (cl:Claim {key: $claim_key})
+  ON CREATE SET cl.text = $claim_text, cl.language = $language,
+                cl.first_seen = $now
 MERGE (ph)-[r:CLAIMED_AS]->(cl)
   ON CREATE SET r.first_seen = $now, r.count = 1
   ON MATCH  SET r.count = coalesce(r.count, 0) + 1
@@ -170,16 +171,146 @@ UNWIND $pages AS page
 
 COUNT_CLAIMS = """
 MATCH (ph:Photo {phash: $phash})-[:CLAIMED_AS]->(cl:Claim)
-RETURN count(DISTINCT cl) AS n
+RETURN count(DISTINCT coalesce(cl.key, cl.text)) AS n
 """
 
 REUSE_REPORT = """
 MATCH (ph:Photo)-[:CLAIMED_AS]->(cl:Claim)
-WITH ph, collect(DISTINCT cl.text) AS claims, count(DISTINCT cl) AS n
+WITH ph, collect(DISTINCT coalesce(cl.text, cl.key)) AS claims,
+     count(DISTINCT coalesce(cl.key, cl.text)) AS n
 WHERE n > 1
 RETURN ph.phash AS phash, n AS distinct_claims, claims
 ORDER BY n DESC LIMIT 25
 """
+
+
+GRAPH_VIEW = """
+MATCH (ph:Photo {phash: $phash})
+OPTIONAL MATCH (ph)-[:CLAIMED_AS]->(cl:Claim)
+WITH ph, collect(DISTINCT {text: cl.text, language: cl.language,
+                           first_seen: cl.first_seen}) AS claims
+OPTIONAL MATCH (ph)-[:APPEARS_ON]->(pg:Page)-[:PUBLISHED_BY]->(src:Source)
+WITH ph, claims, collect(DISTINCT {url: pg.url, title: pg.title,
+                                   published: pg.published,
+                                   domain: src.domain,
+                                   credibility: src.credibility}) AS pages
+RETURN ph.phash           AS phash,
+       ph.first_seen      AS first_seen,
+       ph.times_checked   AS times_checked,
+       [c IN claims WHERE c.text IS NOT NULL][..8]  AS claims,
+       [p IN pages WHERE p.url IS NOT NULL][..8]    AS pages
+"""
+
+
+DATASET_STATS = """
+MATCH (s:Sample {origin:'fakeddit'})
+OPTIONAL MATCH (s)-[:LABELLED]->(l:Label)
+WITH l.name AS label, count(s) AS n
+RETURN label, n ORDER BY n DESC
+"""
+
+DATASET_TOTALS = """
+MATCH (s:Sample {origin:'fakeddit'})
+OPTIONAL MATCH (s)-[:CLAIMED_AS]->(c:Claim)
+RETURN count(DISTINCT s) AS samples, count(DISTINCT c) AS claims
+"""
+
+KNOWN_SAMPLE = """
+MATCH (s:Sample)
+WHERE s.origin = 'fakeddit' AND any(b IN s.bands WHERE b IN $bands)
+RETURN s.phash AS phash, s.label AS label, s.subtype AS subtype
+LIMIT 25
+"""
+
+
+def dataset_stats() -> dict:
+    """How much of the training corpus is in the graph, and how it is labelled."""
+    drv = _connect()
+    if drv is None:
+        return {}
+    try:
+        with drv.session() as s:
+            t = s.run(DATASET_TOTALS).single()
+            by = [{"label": r["label"], "n": r["n"]}
+                  for r in s.run(DATASET_STATS) if r["label"]]
+            return {"samples": t["samples"] if t else 0,
+                    "claims": t["claims"] if t else 0,
+                    "by_label": by}
+    except Exception:                        # noqa: BLE001
+        return {}
+
+
+def known_label(image_hash: str) -> Optional[dict]:
+    """Does the labelled corpus already contain this exact photograph?
+
+    The whole dataset is stored under the perceptual hash of its real image, in
+    the same band index live checks use. So this is a free lookup: if a user
+    happens to check a picture that is in Fakeddit, a human already labelled it
+    and we can say so rather than pretending we worked it out ourselves.
+    """
+    drv = _connect()
+    if drv is None or not image_hash:
+        return None
+    try:
+        with drv.session() as s:
+            for rec in s.run(KNOWN_SAMPLE, bands=bands(image_hash)):
+                if hamming(rec["phash"], image_hash) <= NEAR_DUPLICATE_BITS:
+                    return {"label": rec["label"], "subtype": rec["subtype"],
+                            "dataset": "Fakeddit"}
+    except Exception:                        # noqa: BLE001
+        return None
+    return None
+
+
+def graph_view(image_hash: str) -> dict:
+    """Everything the graph knows about one photograph, for drawing.
+
+    This is what the database is FOR, and until now none of it was visible.
+    One photo node, the claims people have attached to it, and the pages it has
+    actually appeared on. When the same photograph hangs off three unrelated
+    claims, that fan-out is the finding - and it is far more convincing drawn
+    than described.
+    """
+    drv = _connect()
+    if drv is None:
+        return {}
+    try:
+        with drv.session() as s:
+            # The hash we were given may differ by a bit or two from the node we
+            # stored, so resolve through the band index first, exactly as a
+            # write does. Otherwise a re-forwarded copy draws an empty graph.
+            target = image_hash
+            for rec in s.run(FIND_NEAR, bands=bands(image_hash)):
+                if hamming(rec["phash"], image_hash) <= NEAR_DUPLICATE_BITS:
+                    target = rec["phash"]
+                    break
+            rec = s.run(GRAPH_VIEW, phash=target).single()
+            return dict(rec) if rec else {}
+    except Exception:                        # noqa: BLE001
+        return {}
+
+
+def claim_identity(read: ImageRead) -> str:
+    """What makes two claims the SAME claim.
+
+    The words printed in the picture, lowercased, with punctuation and runs of
+    whitespace removed. Two forwards of the same card produce the same key; a
+    second model run over the same card produces the same key; a genuinely
+    different caption on the same photograph does not.
+
+    Falls back to the model's summary only when the picture carries no text at
+    all, which is the one case where there is nothing better to key on.
+    """
+    import re
+    import unicodedata
+
+    text = (read.caption_text or "").strip()
+    if len(text) < 12:
+        text = (read.claimed_event or "(no caption)").strip()
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = re.sub(r"[^\w\s]", "", text, flags=re.UNICODE)
+    text = re.sub(r"\s+", " ", text).strip()
+    return text[:200] or "(no caption)"
 
 
 def record(check_id: str, image_hash: str, read: ImageRead,
@@ -197,6 +328,7 @@ def record(check_id: str, image_hash: str, read: ImageRead,
     } for e in evidence if e.url]
 
     claim = (read.claimed_event or read.caption_text or "(no caption)")[:500]
+    claim_key = claim_identity(read)
     band_keys = bands(image_hash)
     try:
         with drv.session() as s:
@@ -210,7 +342,8 @@ def record(check_id: str, image_hash: str, read: ImageRead,
 
             s.run(WRITE, phash=image_hash, now=now, check_id=check_id, bands=band_keys,
                   verdict=verdict, confidence=float(confidence),
-                  language=read.language_code, claim_text=claim, pages=pages)
+                  language=read.language_code, claim_text=claim,
+                  claim_key=claim_key, pages=pages)
             rec = s.run(COUNT_CLAIMS, phash=image_hash).single()
             return int(rec["n"]) if rec else 0
     except Exception:                        # noqa: BLE001

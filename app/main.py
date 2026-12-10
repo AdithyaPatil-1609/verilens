@@ -59,6 +59,29 @@ async def health():
     return s
 
 
+@app.get("/api/dataset")
+async def dataset():
+    """Size and label split of the training corpus held in the graph."""
+    if not config.ENABLE_GRAPH:
+        return JSONResponse({"enabled": False})
+    d = graph.dataset_stats()
+    d["enabled"] = True
+    return JSONResponse(d)
+
+
+@app.get("/api/graph")
+async def graph_for(phash: str):
+    """The provenance subgraph around one photograph, for the UI to draw."""
+    if not config.ENABLE_GRAPH:
+        return JSONResponse({"enabled": False, "reason": "ENABLE_GRAPH is false"})
+    data = graph.graph_view(phash)
+    if not data:
+        return JSONResponse({"enabled": True, "found": False})
+    data["enabled"] = True
+    data["found"] = True
+    return JSONResponse(data)
+
+
 @app.get("/api/reuse")
 async def reuse():
     """Photos that have been attached to more than one distinct claim.

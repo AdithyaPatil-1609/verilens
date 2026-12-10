@@ -53,14 +53,61 @@ QWEN_MODEL = os.getenv("QWEN_MODEL", "qwen/qwen2.5-vl-72b-instruct")
 # whether this project works, which is not a risk worth carrying into a live
 # demonstration. The smaller models are the same family and read a caption out
 # of a screenshot perfectly well.
+#
+# Slugs matter and are easy to get wrong. qwen2.5-vl-32b-instruct does not
+# exist (404) and the 7B is spelled qwen-2.5, with a hyphen, unlike the 72B.
+# Both of those were wrong here, so when the primary rate-limited there was
+# nothing real to fall back to and the chain reported "every Qwen model
+# failed" - a fallback that has never been exercised is not a fallback.
+#
+# The :free variant of the same 72B is listed separately on OpenRouter and
+# draws from a different pool, so it is worth trying before dropping to the
+# much smaller 7B.
 QWEN_FALLBACKS = [m.strip() for m in os.getenv(
     "QWEN_FALLBACKS",
-    "qwen/qwen2.5-vl-32b-instruct,qwen/qwen2.5-vl-7b-instruct",
+    "qwen/qwen3-vl-235b-a22b-instruct,"
+    "qwen/qwen3-vl-30b-a3b-instruct,"
+    "qwen/qwen3-vl-8b-instruct",
 ).split(",") if m.strip()]
 
 # A 429 is usually brief, so wait and retry the same model once before
 # dropping down to a smaller one.
 QWEN_RETRY_SLEEP_S = float(os.getenv("QWEN_RETRY_SLEEP_S", "2.0"))
+
+# How long one attempt at one model may take before we give up on it.
+#
+# httpx was given REQUEST_TIMEOUT_S (45s), which is the budget for the WHOLE
+# check, so a single hung model could eat all of it and leave nothing for the
+# other five stages. Measured on a Bengali news card, reading alone took 32.2
+# of 56 seconds because the primary had to fail twice first. One attempt gets
+# this much and no more; the chain then moves on.
+QWEN_ATTEMPT_TIMEOUT_S = float(os.getenv("QWEN_ATTEMPT_TIMEOUT_S", "40"))
+
+# The judging step is pure text - it reads the caption and the list of pages
+# we retrieved and picks a verdict. It never sees the image. Sending that to
+# the same 235-billion-parameter model we use for reading cost 13.3 seconds
+# for a job a far smaller model does as well, so it gets its own model.
+QWEN_JUDGE_MODEL = os.getenv("QWEN_JUDGE_MODEL",
+                             "qwen/qwen3-vl-30b-a3b-instruct")
+
+# How big an image the vision model is allowed to receive.
+#
+# Qwen-VL splits a picture into tiles and spends visual tokens on each, so cost
+# and latency scale with PIXELS, not with how much we care about them. The
+# Bengali test card is 1778x954 - about 1.7 million pixels of which the part we
+# need is a headline and one photograph. Measured, reading it took 27 seconds
+# on the small model and 52 on the large one.
+#
+# Shrinking the long edge to 1280 removes roughly half the pixels while leaving
+# headline type comfortably legible, which is the only text we need read
+# correctly. Raise it if a model starts misreading small print; the misread is
+# the signal, not the file size.
+QWEN_MAX_IMAGE_PX = int(os.getenv("QWEN_MAX_IMAGE_PX", "1280"))
+
+# Screenshots arrive as PNG, which is lossless and large. The model is reading
+# headline text, not inspecting compression artefacts, so JPEG at this quality
+# costs nothing we need and cuts the upload several times over.
+QWEN_JPEG_QUALITY = int(os.getenv("QWEN_JPEG_QUALITY", "85"))
 # Cheaper fallbacks if credit runs low:
 #   qwen/qwen-2.5-vl-7b-instruct
 #   qwen/qwen2.5-vl-32b-instruct:free
@@ -85,6 +132,25 @@ ENABLE_CLAIM_SEARCH = os.getenv("ENABLE_CLAIM_SEARCH", "true").strip().lower() \
     in ("1", "true", "yes", "on")
 CLAIM_TOP_K = int(os.getenv("CLAIM_TOP_K", "10"))
 CLAIM_KEEP = int(os.getenv("CLAIM_KEEP", "4"))
+
+# How many trusted outlets must independently report the claim before the
+# claim channel is allowed to decide on its own.
+#
+# This system asks two separate questions: where did this PHOTOGRAPH come
+# from, and is anyone credible reporting this CLAIM. The photograph is the
+# stronger evidence, so it answers first. But when it is silent - no page we
+# checked carried the same picture, so there is no older copy and no date -
+# answering "not sure" throws away the other half of what we retrieved. A real
+# Bengali assembly report was called "Not sure" while four outlets we trust,
+# Hindustan Times and Indian Express among them, were carrying the same story.
+#
+# One outlet is not corroboration; it can be the same wire copy. Two
+# independent ones is the floor a newsroom uses, so it is the floor here.
+CLAIM_CORROBORATION_MIN = int(os.getenv("CLAIM_CORROBORATION_MIN", "2"))
+
+# A verdict reached on the claim alone is weaker than one that traced the
+# photograph, and the number must say so. It can never read as certain.
+CLAIM_ONLY_CONFIDENCE_CAP = float(os.getenv("CLAIM_ONLY_CONFIDENCE_CAP", "0.7"))
 
 # ---------------------------------------------------------------- Sarvam (i18n)
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY", "")
@@ -151,6 +217,35 @@ CREDIBLE_DOMAINS = {
     "indiatoday.in": 0.75, "firstpost.com": 0.75, "telegraphindia.com": 0.8,
     "newindianexpress.com": 0.8, "deccanchronicle.com": 0.75,
     "thenewsminute.com": 0.75, "prajavani.net": 0.75, "vijaykarnataka.com": 0.7,
+
+    # Indian-language press
+    #
+    # Bengali
+    "anandabazar.com": 0.8, "bartamanpatrika.com": 0.7, "eisamay.com": 0.75,
+    "sangbadpratidin.in": 0.7, "aajkaal.in": 0.7, "tv9bangla.com": 0.7,
+    "abplive.com": 0.7, "zeenews.india.com": 0.65,
+    # Hindi
+    "jagran.com": 0.75, "bhaskar.com": 0.75, "amarujala.com": 0.75,
+    "livehindustan.com": 0.75, "aajtak.in": 0.7, "ndtv.in": 0.8,
+    "navbharattimes.indiatimes.com": 0.75,
+    # Marathi
+    "loksatta.com": 0.8, "maharashtratimes.com": 0.75, "esakal.com": 0.75,
+    "lokmat.com": 0.7,
+    # Tamil
+    "thehindutamil.in": 0.85, "dinamani.com": 0.75, "dinamalar.com": 0.7,
+    "vikatan.com": 0.7,
+    # Telugu
+    "eenadu.net": 0.75, "sakshi.com": 0.7, "ntnews.com": 0.7,
+    # Malayalam
+    "manoramaonline.com": 0.8, "mathrubhumi.com": 0.8, "madhyamam.com": 0.7,
+    # Kannada
+    "udayavani.com": 0.7, "vijayavani.net": 0.65,
+    # Gujarati
+    "divyabhaskar.co.in": 0.75, "gujaratsamachar.com": 0.7, "sandesh.com": 0.7,
+    # Punjabi
+    "jagbani.punjabkesari.in": 0.7, "ajitjalandhar.com": 0.7,
+    # national English, previously missing
+    "theprint.in": 0.8, "thefederal.com": 0.75,
 
     # government and reference
     "pib.gov.in": 0.95, "wikipedia.org": 0.7, "commons.wikimedia.org": 0.8,

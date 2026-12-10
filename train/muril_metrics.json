@@ -1,0 +1,52 @@
+{
+  "model": "google/muril-base-cased",
+  "epochs": 3,
+  "n_rows": 12974,
+  "test": {
+    "accuracy": 0.8304,
+    "macro_f1": 0.7897,
+    "per_class": {
+      "IN_CONTEXT": {
+        "precision": 0.8835,
+        "recall": 0.881,
+        "f1": 0.8822,
+        "support": 1403
+      },
+      "OUT_OF_CONTEXT": {
+        "precision": 0.6947,
+        "recall": 0.6998,
+        "f1": 0.6972,
+        "support": 543
+      },
+      "INSUFFICIENT_EVIDENCE": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 0
+      }
+    },
+    "confusion_matrix": [
+      [
+        1236,
+        167,
+        0
+      ],
+      [
+        163,
+        380,
+        0
+      ],
+      [
+        0,
+        0,
+        0
+      ]
+    ],
+    "confusion_matrix_labels": [
+      "IN_CONTEXT",
+      "OUT_OF_CONTEXT",
+      "INSUFFICIENT_EVIDENCE"
+    ]
+  },
+  "note": "caption text only - this is the text-only baseline"
+}

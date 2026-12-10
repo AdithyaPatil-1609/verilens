@@ -60,42 +60,74 @@ def _parse_json(text: str) -> dict:
 # the primary model was used when it was not.
 LAST_MODEL_USED = ""
 
+# The model that answered last time, per job.
+#
+# OpenRouter routes to third-party providers, and a provider can rate-limit a
+# popular model for hours rather than seconds. Walking the chain from the top
+# on every call means paying for a dead model twice - once for the attempt,
+# once for the retry - on every single check. Measured on a Bengali news card
+# that was a large part of a 32-second read.
+#
+# So once a model answers, the next call of the same job starts from it. The
+# chain behind it is unchanged, so a model that dies mid-demo still falls
+# through exactly as before; we just stop re-learning the same bad news.
+# Reading and judging keep separate slots: judging runs on a deliberately
+# smaller model and must never become the model that reads screenshots.
+_STICKY: dict = {}
+
 # Worth another attempt: the provider is busy or briefly broken, not refusing us.
 _RETRYABLE = {408, 409, 425, 429, 500, 502, 503, 504}
 
 
-async def _chat(messages: List[dict], max_tokens: int = 900) -> str:
+async def _chat(messages: List[dict], max_tokens: int = 900,
+                prefer: str = "", slot: str = "read") -> str:
     """Ask Qwen, dropping to a smaller model rather than giving up.
 
-    Order: the primary model, retried once after a short pause because a 429 is
-    usually momentary, then each fallback in turn. A 401 or 402 means the key is
-    wrong or out of credit, and no amount of retrying fixes that, so those stop
-    immediately with the real message.
+    Order: the model named by the caller, then whichever model answered this
+    job last, then the primary, then each fallback. The first model is retried
+    once after a short pause because a 429 is usually momentary. A 401 or 402
+    means the key is wrong or out of credit, and no amount of retrying fixes
+    that, so those stop immediately with the real message.
+
+    Each attempt is capped at QWEN_ATTEMPT_TIMEOUT_S. The client-wide timeout
+    is the budget for the whole request, so without a per-attempt cap one hung
+    model can spend every second the check had.
     """
     global LAST_MODEL_USED
     import asyncio
     import httpx
 
-    chain = [config.QWEN_MODEL] + [m for m in config.QWEN_FALLBACKS
-                                   if m != config.QWEN_MODEL]
+    chain: List[str] = []
+    for m in [prefer, _STICKY.get(slot), config.QWEN_MODEL,
+              *config.QWEN_FALLBACKS]:
+        if m and m not in chain:
+            chain.append(m)
     attempts: List[str] = []
 
     async with httpx.AsyncClient(timeout=config.REQUEST_TIMEOUT_S) as client:
         for i, model in enumerate(chain):
             for attempt in (1, 2):          # one retry per model
                 try:
-                    r = await client.post(
-                        f"{config.OPENROUTER_BASE}/chat/completions",
-                        headers=_headers(),
-                        json={"model": model, "messages": messages,
-                              "max_tokens": max_tokens, "temperature": 0.1},
-                    )
+                    r = await asyncio.wait_for(
+                        client.post(
+                            f"{config.OPENROUTER_BASE}/chat/completions",
+                            headers=_headers(),
+                            json={"model": model, "messages": messages,
+                                  "max_tokens": max_tokens,
+                                  "temperature": 0.1}),
+                        timeout=config.QWEN_ATTEMPT_TIMEOUT_S)
+                except asyncio.TimeoutError:
+                    attempts.append(
+                        f"{model}: no answer in "
+                        f"{config.QWEN_ATTEMPT_TIMEOUT_S:.0f}s")
+                    break
                 except Exception as exc:    # noqa: BLE001 - network blip
                     attempts.append(f"{model}: {type(exc).__name__}")
                     break
 
                 if r.status_code < 400:
                     LAST_MODEL_USED = model
+                    _STICKY[slot] = model
                     data = r.json()
                     return data["choices"][0]["message"]["content"]
 
@@ -133,6 +165,28 @@ def crop_to_photo(image_bytes: bytes, box) -> bytes:
     """
     if not box or len(box) != 4:
         return image_bytes
+
+    # Accept a box given in pixels as well as one given in fractions.
+    #
+    # The prompt asks for fractions of width and height. Models answer in
+    # pixels anyway - [500, 60, 958, 919] on a 1778x954 card - and the sanity
+    # check below rejects anything outside 0..1, so a pixel answer was thrown
+    # away without a word. Values above 1 can only be pixels, because a
+    # fraction cannot exceed 1, so the two conventions are distinguishable and
+    # both can be honoured.
+    try:
+        if max(float(v) for v in box) > 1.5:
+            import io
+
+            from PIL import Image
+
+            with Image.open(io.BytesIO(image_bytes)) as probe:
+                iw, ih = probe.size
+            if iw and ih:
+                box = [float(box[0]) / iw, float(box[1]) / ih,
+                       float(box[2]) / iw, float(box[3]) / ih]
+    except Exception:                        # noqa: BLE001
+        return image_bytes
     try:
         x0, y0, x1, y1 = (float(v) for v in box)
     except (TypeError, ValueError):
@@ -168,21 +222,61 @@ def _data_url(image_bytes: bytes, mime: str = "image/jpeg") -> str:
     return f"data:{mime};base64,{base64.b64encode(image_bytes).decode()}"
 
 
+def shrink_for_model(image_bytes: bytes, mime: str = "image/jpeg") -> tuple:
+    """Send the model the smallest picture that still answers the question.
+
+    Returns (bytes, mime). The ORIGINAL bytes are what we hash, search and
+    crop - this smaller copy exists only for the duration of one API call, so
+    nothing downstream sees a degraded image.
+
+    Two changes: the long edge is capped at QWEN_MAX_IMAGE_PX, and the result
+    is re-encoded as JPEG. A screenshot is mostly flat colour, so the PNG we
+    receive is both large and lossless for no benefit to a model that is
+    reading a headline.
+
+    If Pillow is missing or the bytes are not a picture we can open, the
+    original is returned unchanged. A slow check is better than no check.
+    """
+    try:
+        import io
+
+        from PIL import Image
+
+        im = Image.open(io.BytesIO(image_bytes))
+        im.load()
+        w, h = im.size
+        longest = max(w, h)
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        if longest > config.QWEN_MAX_IMAGE_PX:
+            scale = config.QWEN_MAX_IMAGE_PX / float(longest)
+            im = im.resize((max(1, int(w * scale)), max(1, int(h * scale))),
+                           Image.LANCZOS)
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=config.QWEN_JPEG_QUALITY, optimize=False)
+        out = buf.getvalue()
+        if len(out) >= len(image_bytes) and longest <= config.QWEN_MAX_IMAGE_PX:
+            return image_bytes, mime      # already small; do not grow it
+        return out, "image/jpeg"
+    except Exception:                      # noqa: BLE001
+        return image_bytes, mime
+
+
 READ_PROMPT = """You are looking at a screenshot of a social media post that someone \
 has forwarded. Your job is only to READ it, not to judge whether it is true.
 
 Return STRICT JSON with exactly these keys and nothing else:
 {
-  "caption_text":  "every word of text printed inside the image, exactly as written, in its own script",
+  "photo_box":     "[x0, y0, x1, y1] of the MAIN PHOTOGRAPH only, as fractions of width and height between 0 and 1, excluding headline text, captions, app chrome, borders and whitespace. Use null if the whole image is already just the photograph.",
+  "photo_kind":    "one of: person_portrait | event_scene | object_or_other. Use person_portrait when the photograph is mainly one or more people posed, speaking, or photographed head-and-shoulders - the kind of library picture a newspaper keeps on file and reuses for years. Use event_scene when it shows something happening: a flood, a crowd, a fire, a crash, damage, a protest.",
   "language_code": "one of: en-IN, hi-IN, mr-IN, ta-IN, bn-IN, te-IN, gu-IN, kn-IN, ml-IN, pa-IN",
   "language_name": "the language in English, e.g. Marathi",
-  "scene":         "what the PHOTOGRAPH itself shows, described plainly, ignoring the caption. Mention visible signage, clothing, vehicles, weather, architecture, language on signboards, and anything that hints at country or season.",
   "claimed_event": "what the caption claims is happening, in English, one sentence",
   "claimed_place": "the place the caption claims, in English, or null",
   "claimed_time":  "the time the caption claims, e.g. 'yesterday', 'today', '2026', or null",
+  "scene":         "what the PHOTOGRAPH itself shows, described plainly in at most 40 words, ignoring the caption. Mention visible signage, clothing, vehicles, weather, architecture, language on signboards, and anything that hints at country or season.",
   "notes":         "anything odd: watermarks, crop marks, a visible date, another outlet's logo",
-  "photo_kind":    "one of: person_portrait | event_scene | object_or_other. Use person_portrait when the photograph is mainly one or more people posed, speaking, or photographed head-and-shoulders - the kind of library picture a newspaper keeps on file and reuses for years. Use event_scene when it shows something happening: a flood, a crowd, a fire, a crash, damage, a protest.",
-  "photo_box":     "[x0, y0, x1, y1] of the MAIN PHOTOGRAPH only, as fractions of width and height between 0 and 1, excluding headline text, captions, app chrome, borders and whitespace. Use null if the whole image is already just the photograph."
+  "caption_text":  "the text printed inside the image, exactly as written, in its own script. The headline and the first few lines are enough - stop at about 400 characters."
 }
 
 If the caption is written in Latin letters but is really an Indian language \
@@ -232,9 +326,10 @@ async def read_image(image_bytes: bytes, mime: str = "image/jpeg") -> ImageRead:
         "role": "user",
         "content": [
             {"type": "text", "text": READ_PROMPT},
-            {"type": "image_url", "image_url": {"url": _data_url(image_bytes, mime)}},
+            {"type": "image_url",
+             "image_url": {"url": _data_url(*shrink_for_model(image_bytes, mime))}},
         ],
-    }], max_tokens=800)
+    }], max_tokens=900)
 
     d = _parse_json(content)
     return ImageRead(
@@ -246,6 +341,8 @@ async def read_image(image_bytes: bytes, mime: str = "image/jpeg") -> ImageRead:
         claimed_place=d.get("claimed_place") or None,
         claimed_time=d.get("claimed_time") or None,
         notes=(d.get("notes") or "").strip(),
+        photo_kind=(d.get("photo_kind") or "").strip(),
+        photo_box=d.get("photo_box") or None,
     )
 
 
@@ -273,7 +370,8 @@ async def judge(read: ImageRead, evidence: List[Evidence]) -> dict:
         time=read.claimed_time or "not stated",
         evidence=_format_evidence(evidence),
     )
-    content = await _chat([{"role": "user", "content": prompt}], max_tokens=500)
+    content = await _chat([{"role": "user", "content": prompt}], max_tokens=500,
+                          prefer=config.QWEN_JUDGE_MODEL, slot="judge")
     d = _parse_json(content)
 
     verdict = d.get("verdict")

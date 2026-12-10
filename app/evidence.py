@@ -11,6 +11,7 @@ Ranking rule, in plain words:
      usually the lie, and the earliest credible publication is the real origin.
 """
 
+import asyncio
 import re
 from datetime import datetime
 from typing import List, Optional, Tuple
@@ -146,7 +147,6 @@ async def enrich_dates(items: List[Evidence]) -> int:
     comparison however old it turns out to be. That keeps this to a handful of
     parallel requests rather than a crawl.
     """
-    import asyncio
     import httpx
 
     targets = sorted(
@@ -272,8 +272,22 @@ async def _serpapi_lens(image_url: str) -> List[Evidence]:
     return out
 
 
-async def _serpapi_web(query: str) -> List[Evidence]:
-    """An ordinary Google search through SerpAPI, for the claim text."""
+async def _serpapi_web(query: str, news: bool = False) -> List[Evidence]:
+    """A Google search through SerpAPI, for the claim text.
+
+    With news=True this asks Google News instead of ordinary web search, and
+    that distinction decides whether the claim channel works at all.
+
+    An ordinary search for a headline that is circulating on social media
+    returns the social media. Searching the Bengali headline from the test
+    card returned nine results: five Facebook posts and four YouTube videos,
+    every one of them below the credibility floor, and the honest conclusion
+    from that search was "nobody reliable is reporting this" - about a story
+    that Hindustan Times and Indian Express had both covered.
+
+    Google News indexes publishers. Same query, same claim, and the answer
+    comes back in the form the question was actually asking about.
+    """
     import httpx
     params = {
         "engine": "google",
@@ -282,13 +296,17 @@ async def _serpapi_web(query: str) -> List[Evidence]:
         "hl": "en",
         "num": config.CLAIM_TOP_K,
     }
+    if news:
+        params["tbm"] = "nws"
     async with httpx.AsyncClient(timeout=config.REQUEST_TIMEOUT_S) as client:
         r = await client.get(config.SERPAPI_BASE, params=params)
         r.raise_for_status()
         data = r.json()
 
     out: List[Evidence] = []
-    for m in (data.get("organic_results") or [])[: config.CLAIM_TOP_K]:
+    results = (data.get("news_results") if news else None) \
+        or data.get("organic_results") or []
+    for m in results[: config.CLAIM_TOP_K]:
         url = m.get("link") or ""
         dom = domain_of(url)
         out.append(Evidence(
@@ -303,7 +321,8 @@ async def _serpapi_web(query: str) -> List[Evidence]:
     return out
 
 
-async def search_claim(claim: str, place: str = "") -> Tuple[List[Evidence], str]:
+async def search_claim(claim: str, place: str = "",
+                       native: str = "") -> Tuple[List[Evidence], str]:
     """Is anybody credible actually reporting this?
 
     Returns (evidence, one-line note). Never raises.
@@ -323,21 +342,66 @@ async def search_claim(claim: str, place: str = "") -> Tuple[List[Evidence], str
     if not config.SERPAPI_KEY:
         return [], ""
 
-    q = " ".join(x for x in (claim, place) if x).strip()
-    if len(q) < 12:                      # nothing substantive to search for
+    # Two queries, not one.
+    #
+    # The English sentence a vision model writes about a Bengali news card is a
+    # paraphrase, and a paraphrase makes a poor search query - the same image
+    # found four trusted outlets on one phrasing and one on another, which is
+    # not a difference about the world. The headline as printed, in its own
+    # script, is the query a person would actually type, and it reaches the
+    # regional press that English paraphrase never will.
+    #
+    # Both run at once and the results are merged, so the second question is
+    # free in wall-clock terms.
+    # claimed_place is the model's guess at where the caption says this
+    # happened, and a guess has no business inside a search query. For the
+    # West Bengal assembly card it guessed "Bangladesh", and the search duly
+    # returned Bangladesh human-rights reports. It is kept out of the query
+    # and used only to describe the claim afterwards.
+    queries = []
+    q = (claim or "").strip()
+    if len(q) >= 12:
+        queries.append(" ".join(q.split()[:18]))
+
+    # A verbatim headline is too specific to match a news index - the exact
+    # string belongs to one page. The first dozen words carry the names and
+    # the event, which is what another outlet's headline will share.
+    native = (native or "").strip()
+    if len(native) >= 12:
+        queries.append(" ".join(native.split()[:12]))
+    if not queries:
         return [], ""
 
     try:
-        items = await _serpapi_web(q[:300])
+        batches = await asyncio.gather(
+            *(_serpapi_web(x, news=True) for x in queries),
+            return_exceptions=True)
     except Exception as exc:             # noqa: BLE001
         return [], f"claim search failed ({type(exc).__name__})"
 
+    items, seen = [], set()
+    for b in batches:
+        if isinstance(b, Exception):
+            continue
+        for e in b:
+            if e.url in seen:
+                continue
+            seen.add(e.url)
+            items.append(e)
+
     for e in items:
         e.score = e.credibility
-    trusted = sorted(
+    ranked = sorted(
         (e for e in items if e.credibility >= config.CREDIBILITY_FLOOR),
-        key=lambda e: e.credibility, reverse=True,
-    )[: config.CLAIM_KEEP]
+        key=lambda e: e.credibility, reverse=True)
+    trusted, domains = [], set()
+    for e in ranked:
+        if e.domain in domains:
+            continue
+        domains.add(e.domain)
+        trusted.append(e)
+        if len(trusted) >= config.CLAIM_KEEP:
+            break
 
     if not items:
         note = "No web results at all for this claim."

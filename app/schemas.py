@@ -59,6 +59,8 @@ class Result(BaseModel):
     earliest: Optional[Evidence] = None
     claim_evidence: List[Evidence] = []  # credible outlets reporting the CLAIM
     claim_note: str = ""                 # one line: is anyone reputable saying this?
+    image_hash: str = ""                 # perceptual hash; key into the graph
+    dataset_label: Optional[dict] = None # a human label, if this photo is in Fakeddit
     reused_count: int = 0                # from the Neo4j provenance graph
     timings_ms: dict = {}
     degraded: List[str] = []             # which parts ran in fallback mode

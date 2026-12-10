@@ -58,6 +58,11 @@ from typing import Optional, Tuple
 # near-total agreement. The fraction is what tells those apart, and it is why
 # counting alone let a different photo through at 20 inliers.
 MIN_INLIERS = 18
+
+# Fewer raw correspondences than this and neither answer is supportable - a
+# featureless thumbnail of a face can produce a handful of matches that agree
+# by luck. Below it we return None ("could not tell") rather than False.
+MIN_MATCHES_TO_JUDGE = 25
 MIN_INLIER_FRACTION = 0.55
 RATIO = 0.75          # Lowe's ratio test
 WORK_SIZE = 480       # longest side; bigger is slower, not notably better
@@ -132,8 +137,25 @@ def compare(query: bytes, candidate: bytes) -> Tuple[Optional[bool], str]:
 
     inliers = int(mask.sum()) if mask is not None else 0
     frac = inliers / len(good)
+    detail = f"{inliers}/{len(good)} inliers ({frac:.0%} agree)"
+
+    # Not enough correspondences to have an opinion.
+    #
+    # A Hindustan Times thumbnail gave 9 inliers out of 11 matches - 82%
+    # agreement, which in the validation run was squarely in same-photo
+    # territory (84-89%, against 29-39% for different photos). It was called
+    # "different photo" purely because 9 is below MIN_INLIERS, and that answer
+    # then fed "every checked page had a DIFFERENT photo".
+    #
+    # With eleven points in total neither answer is supportable. Saying so
+    # costs us a page of evidence; saying "different" costs us a correct
+    # verdict, and claims something we did not establish.
+    if len(good) < MIN_MATCHES_TO_JUDGE and not (
+            inliers >= MIN_INLIERS and frac >= MIN_INLIER_FRACTION):
+        return None, detail + " - too few points to judge"
+
     same = inliers >= MIN_INLIERS and frac >= MIN_INLIER_FRACTION
-    return same, f"{inliers}/{len(good)} inliers ({frac:.0%} agree)"
+    return same, detail
 
 
 def compare_or_hash(query: bytes, candidate: bytes,

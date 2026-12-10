@@ -40,6 +40,30 @@ def check_qwen():
                       timeout=20)
         if r.status_code == 200:
             report(OK, "Qwen / OpenRouter", f"key valid, model {config.QWEN_MODEL}")
+
+            # Check that every model in the fallback chain actually exists.
+            #
+            # A fallback nobody has ever exercised is not a fallback. Two of
+            # these slugs were wrong - one model did not exist at all - and we
+            # only found out when the primary rate-limited mid-demo and the
+            # chain reported "every Qwen model failed". The model list is one
+            # request; there is no excuse for discovering this live.
+            try:
+                known = {m.get("id") for m in r.json().get("data", [])}
+            except Exception:                # noqa: BLE001
+                known = set()
+            if known:
+                chain = [config.QWEN_MODEL] + config.QWEN_FALLBACKS
+                missing = [m for m in chain if m not in known]
+                if missing:
+                    report(BAD, "Qwen fallback chain",
+                           "not on OpenRouter: " + ", ".join(missing))
+                    problems.append(
+                        "Fix QWEN_FALLBACKS in .env - these model ids do not "
+                        "exist: " + ", ".join(missing))
+                else:
+                    report(OK, "Qwen fallback chain",
+                           f"{len(chain)} models, all available")
         elif r.status_code in (401, 403):
             report(BAD, "Qwen / OpenRouter", "key rejected")
             problems.append("OpenRouter key is wrong")

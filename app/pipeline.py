@@ -62,6 +62,16 @@ TEMPLATES = {
     # Used when the picture is a library portrait. Saying "we are not sure"
     # and stopping would be useless to a reader; the useful thing is to say
     # what we found and why it does not settle the question.
+    # The photograph could not be settled, but the story was independently
+    # reported. Say exactly that - which half we verified and which we did
+    # not - rather than implying we checked the picture.
+    "CLAIM_ONLY": (
+        "We could not trace this photograph. No page we checked carried the "
+        "same picture, so we cannot tell you where it was first published. "
+        "The story itself does check out: {claim} On the reporting we can "
+        "see, this post describes a real event - but treat the picture as "
+        "unverified."
+    ),
     "PORTRAIT": (
         "This is a photograph of a person, not of an event. {domain} was "
         "already using it on {date}, but news outlets keep pictures of public "
@@ -99,6 +109,12 @@ def build_explanation(verdict: str, earliest: Optional[Evidence],
                 f"the picture was already online before this post, and the "
                 f"caption here describes a different event.{claim}")
 
+    # Decided on the claim alone: the photograph was never settled, so there
+    # is no earliest page to name. Do not fall through to "we could not check
+    # this one" - we could, and did, check half of it.
+    if earliest is None and verdict == "IN_CONTEXT" and claim_note:
+        return TEMPLATES["CLAIM_ONLY"].format(claim=claim_note)
+
     if earliest is None:
         base = TEMPLATES["INSUFFICIENT_EVIDENCE"]
         # We could not settle the photograph. The claim is a separate question
@@ -130,7 +146,7 @@ def apply_guard(verdict: str, confidence: float, items: List[Evidence],
                 earliest: Optional[Evidence],
                 read: Optional[ImageRead] = None,
                 claim_support: int = 0) -> Tuple[str, float, List[str]]:
-    """Two powers, and only two.
+    """Three powers, and only three.
 
     1. It may lower confidence, or downgrade any verdict to
        INSUFFICIENT_EVIDENCE. It may never raise confidence in an accusation
@@ -142,6 +158,12 @@ def apply_guard(verdict: str, confidence: float, items: List[Evidence],
        impossible - and the honest reading of our own evidence is that the
        photo belongs to the story. That is the one place the verdict changes
        direction, and it changes because the rule's own condition failed.
+
+    3. When the photograph channel produced nothing at all - no page carried
+       the same picture, so there is no first publication and no date - it may
+       answer from the claim channel instead, which is separate evidence from
+       a separate search. That verdict is capped at CLAIM_ONLY_CONFIDENCE_CAP
+       and its explanation states plainly that the picture is unverified.
 
     Everything else leaves the decider's answer alone.
     """
@@ -203,6 +225,27 @@ def apply_guard(verdict: str, confidence: float, items: List[Evidence],
             notes.append(f"guard: photo confirmed on {best.domain} "
                          f"but that page carries no date")
             return verdict, min(confidence, 0.75), notes
+
+        # The photograph is silent. Hand the question to the claim.
+        #
+        # Nothing we fetched carries this picture, so there is no older copy,
+        # no first publication and no date - the recycling rule has nothing to
+        # stand on, in either direction. That is not the same as knowing
+        # nothing: we also ran an ordinary web search for the claim itself,
+        # and that search has its own evidence.
+        #
+        # When enough outlets we trust are independently reporting the same
+        # story, the honest answer is that the story checks out and the
+        # picture does not, and the explanation says both in those words. The
+        # confidence is capped well below a photograph-backed verdict, because
+        # it is a weaker finding and the number has to show it.
+        if claim_support >= config.CLAIM_CORROBORATION_MIN:
+            notes.append(
+                f"guard: photograph not traceable, but {claim_support} "
+                f"trusted outlets report this claim")
+            return ("IN_CONTEXT",
+                    min(max(confidence, 0.55), config.CLAIM_ONLY_CONFIDENCE_CAP),
+                    notes)
 
         if verdict != "INSUFFICIENT_EVIDENCE":
             notes.append("guard: no dated page from a source we trust")
@@ -325,6 +368,13 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
     # smaller one did the work, the report should not claim otherwise.
     if read.photo_kind:
         degraded.append(f"photo kind: {read.photo_kind}")
+    else:
+        # Silence here used to be invisible. When the model's answer was cut
+        # short we simply stopped cropping and stopped sparing portraits, and
+        # the only symptom was worse evidence three steps later.
+        degraded.append("read: no photo_kind returned - answer may be truncated")
+    if not read.photo_box:
+        degraded.append("read: no photo_box returned - searching the full frame")
     if vision.LAST_MODEL_USED:
         degraded.append(f"model: {vision.LAST_MODEL_USED}")
         if vision.LAST_MODEL_USED != config.QWEN_MODEL:
@@ -375,7 +425,8 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
         ev.search(search_url, read.caption_text,
                   query_phash=query_phash, query_bytes=query_bytes),
         ev.search_claim(read.claimed_event or read.caption_text[:200],
-                        read.claimed_place or ""),
+                        read.claimed_place or "",
+                        native=read.caption_text or ""),
     )
     degraded.extend(notes)
     if claim_note:
@@ -411,9 +462,13 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
         j = await vision.judge(read, items)
         verdict, confidence = j["verdict"], j["confidence"]
 
+    raw_verdict, raw_confidence = verdict, confidence
     verdict, confidence, guard_notes = apply_guard(
         verdict, confidence, items, earliest,
         read=read, claim_support=len(claim_items))
+    if (raw_verdict, round(raw_confidence, 2)) != (verdict, round(confidence, 2)):
+        degraded.append(f"decider said {raw_verdict} {raw_confidence:.0%}, "
+                        f"guard returned {verdict} {confidence:.0%}")
     degraded.extend(guard_notes)
     timings["decide_ms"] = int((time.perf_counter() - t) * 1000)
 
@@ -443,6 +498,20 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
     # A database that is slow, unreachable or mid-restart must never be able to
     # take down a verdict we have already worked out - that would hand the whole
     # answer to the least important service in the pipeline.
+    # Is this photograph already in the labelled corpus?
+    #
+    # The whole training set lives in the same band index as live checks, so
+    # this is one cheap lookup. When it hits, a human has already judged this
+    # exact picture - worth showing, and worth being clear that the label came
+    # from the dataset and not from us.
+    known = None
+    try:
+        known = graph.known_label(query_phash) or graph.known_label(image_hash)
+    except Exception:                            # noqa: BLE001
+        known = None
+    if known:
+        degraded.append(f"dataset: labelled {known['label']} in Fakeddit")
+
     check_id = uuid.uuid4().hex
     reused = 0
     try:
@@ -459,7 +528,9 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
     return Result(
         verdict=verdict,
         confidence=round(confidence, 3),
-        headline=HEADLINES[verdict],
+        headline=("Story checks out"
+                  if (verdict == "IN_CONTEXT" and earliest is None)
+                  else HEADLINES[verdict]),
         explanation_en=explanation_en,
         explanation_local=local,
         language_code=read.language_code,
@@ -469,6 +540,8 @@ async def verify(image_bytes: bytes, mime: str, image_url: Optional[str],
         earliest=earliest,
         claim_evidence=claim_items,
         claim_note=claim_note,
+        image_hash=image_hash,
+        dataset_label=known,
         reused_count=reused,
         timings_ms=timings,
         degraded=degraded,

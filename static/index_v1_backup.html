@@ -1,0 +1,514 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VeriLens</title>
+<style>
+  :root{
+    --navy:#15618B; --blue:#30ACEC; --ink:#1A1A1A; --grey:#5A6672;
+    --line:#D9E2EB; --pale:#F4F7FA; --band:#EAF4FC;
+    --red:#B53A2C; --redbg:#FBEAE7; --green:#2F7D32; --greenbg:#E9F5EC;
+    --amber:#B4741A; --amberbg:#FDF3E3;
+    --bg:#FFFFFF; --card:#FFFFFF;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --ink:#E8EDF2; --grey:#9AA7B4; --line:#2A3540; --pale:#161D24;
+      --band:#132430; --bg:#0D1218; --card:#131A21;
+      --redbg:#2A1614; --greenbg:#132418; --amberbg:#2A2113;
+    }
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+  .wrap{max-width:720px;margin:0 auto;padding:24px 16px 64px}
+  header{display:flex;align-items:baseline;gap:10px;margin-bottom:4px}
+  h1{font-size:28px;margin:0;letter-spacing:-.02em}
+  .tag{font-size:12px;color:var(--grey)}
+  .lede{color:var(--grey);font-size:15px;margin:6px 0 22px}
+
+  .pick{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+  @media (max-width:480px){ .pick{grid-template-columns:1fr} }
+  button.big{display:flex;align-items:center;justify-content:center;gap:10px;
+    padding:20px 14px;font-size:16px;border-radius:14px}
+  button.big svg{width:22px;height:22px;fill:none;stroke:currentColor;
+    stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+  .drop{border:2px dashed var(--line);border-radius:14px;background:var(--pale);
+    padding:22px 20px;text-align:center;cursor:pointer;transition:.15s;display:block}
+  .drop:hover,.drop.over{border-color:var(--blue);background:var(--band)}
+  .drop h2{margin:0 0 4px;font-size:15px;font-weight:600;color:var(--grey)}
+  .drop p{margin:0;color:var(--grey);font-size:13px}
+  input[type=file]{display:none}
+
+  .camera{display:none;margin-top:4px}
+  .camera video{width:100%;border-radius:14px;background:#000;
+    border:1px solid var(--line);display:block;max-height:60vh;object-fit:cover}
+
+  .preview{margin-top:18px;display:none}
+  .preview img{max-width:100%;border-radius:12px;border:1px solid var(--line);display:block}
+  .row{display:flex;gap:10px;margin-top:14px;flex-wrap:wrap}
+  button{font:inherit;font-weight:600;border-radius:10px;padding:11px 20px;
+    border:1px solid var(--navy);background:var(--navy);color:#fff;cursor:pointer}
+  button.ghost{background:transparent;color:var(--navy);border-color:var(--line)}
+  button:disabled{opacity:.5;cursor:default}
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) button.ghost{color:var(--blue)}
+  }
+
+  .steps{display:none;margin-top:22px;padding:16px 18px;border:1px solid var(--line);
+    border-radius:12px;background:var(--card)}
+  .step{display:flex;align-items:center;gap:10px;color:var(--grey);
+    font-size:14px;padding:4px 0}
+  .step .dot{width:9px;height:9px;border-radius:50%;background:var(--line);flex:none}
+  .step.on{color:var(--ink);font-weight:600}
+  .step.on .dot{background:var(--blue);animation:pulse 1s infinite}
+  .step.done .dot{background:var(--green)}
+  @keyframes pulse{50%{opacity:.35}}
+
+  .result{display:none;margin-top:22px}
+  .verdict{border-radius:14px;padding:20px;border:1px solid}
+  .verdict h2{margin:0 0 4px;font-size:24px}
+  .verdict p{margin:0;font-size:15px}
+  .v-out{background:var(--redbg);border-color:var(--red)} .v-out h2{color:var(--red)}
+  .v-in{background:var(--greenbg);border-color:var(--green)} .v-in h2{color:var(--green)}
+  .v-un{background:var(--pale);border-color:var(--line)} .v-un h2{color:var(--grey)}
+
+  .meter{height:7px;border-radius:4px;background:var(--line);margin-top:14px;overflow:hidden}
+  .meter i{display:block;height:100%;background:var(--navy);border-radius:4px}
+  .meter-l{font-size:12px;color:var(--grey);margin-top:5px}
+
+  .card{margin-top:14px;border:1px solid var(--line);border-radius:12px;
+    background:var(--card);padding:16px 18px}
+  .card h3{margin:0 0 10px;font-size:13px;letter-spacing:.07em;
+    text-transform:uppercase;color:var(--navy)}
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) .card h3{color:var(--blue)}
+  }
+  .local{font-size:17px;line-height:1.7;margin:0 0 10px}
+  .ev{display:block;padding:10px 0;border-top:1px solid var(--line);
+    text-decoration:none;color:inherit}
+  .ev:first-of-type{border-top:0}
+  .ev b{display:block;font-size:14.5px;font-weight:600}
+  .ev span{font-size:12.5px;color:var(--grey)}
+  .pill{display:inline-block;font-size:11px;padding:2px 8px;border-radius:20px;
+    background:var(--band);color:var(--navy);margin-right:6px;font-weight:600}
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]) .pill{color:var(--blue)}
+  }
+  .warn{background:var(--amberbg);border-color:var(--amber)}
+  .warn h3{color:var(--amber)}
+  .foot{margin-top:26px;font-size:12px;color:var(--grey);
+    border-top:1px solid var(--line);padding-top:12px}
+  .foot code{font-size:11px}
+  .err{color:var(--red);font-size:14px;margin-top:12px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header><h1>VeriLens</h1><span class="tag" id="health"></span></header>
+  <p class="lede">Send a screenshot of a forwarded post. We find where the photo
+     first appeared online and tell you whether the caption matches.</p>
+
+  <div id="choose">
+    <div class="pick">
+      <button class="big" id="btnCam">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h3l2-2h6l2 2h3v12H4z"/><circle cx="12" cy="13" r="3.4"/></svg>
+        Take a photo
+      </button>
+      <button class="big ghost" id="btnFile">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h6l2 2h8v12H4z"/><path d="M12 11v5M9.5 13.5 12 11l2.5 2.5"/></svg>
+        Upload from gallery
+      </button>
+    </div>
+    <input type="file" id="file" accept="image/jpeg,image/png,image/webp">
+    <input type="file" id="fileCam" accept="image/*" capture="environment">
+    <label class="drop" id="drop">
+      <h2>or drag a screenshot here</h2>
+      <p>JPEG, PNG or WebP, up to 12&nbsp;MB</p>
+    </label>
+  </div>
+
+  <div class="camera" id="camera">
+    <video id="video" playsinline autoplay muted></video>
+    <div class="row">
+      <button id="snap">Capture</button>
+      <button class="ghost" id="flip">Flip camera</button>
+      <button class="ghost" id="closeCam">Cancel</button>
+    </div>
+    <div class="err" id="camErr"></div>
+  </div>
+
+  <div class="preview" id="preview">
+    <img id="img" alt="the screenshot you uploaded">
+    <div class="row">
+      <button id="go">Check this photo</button>
+      <button class="ghost" id="again">Choose another</button>
+    </div>
+    <div class="err" id="err"></div>
+  </div>
+
+  <div class="steps" id="steps">
+    <div class="step" data-k="read"><span class="dot"></span>Reading the words in the picture</div>
+    <div class="step" data-k="search"><span class="dot"></span>Searching the internet for this photo</div>
+    <div class="step" data-k="decide"><span class="dot"></span>Comparing and deciding</div>
+    <div class="step" data-k="explain"><span class="dot"></span>Writing the reason in your language</div>
+  </div>
+
+  <div class="result" id="result">
+    <div class="verdict" id="verdict"><h2 id="vh"></h2><p id="vp"></p></div>
+    <div class="meter"><i id="bar"></i></div>
+    <div class="meter-l" id="barl"></div>
+
+    <div class="card" id="whyCard">
+      <h3>Why</h3>
+      <p class="local" id="local"></p>
+      <p id="english" style="margin:0;color:var(--grey);font-size:14px"></p>
+    </div>
+
+    <div class="card" id="evCard">
+      <h3>Where this photo came from</h3>
+      <div id="evList"></div>
+    </div>
+
+    <div class="card" id="claimCard" style="display:none">
+      <h3>What the news says about this claim</h3>
+      <p id="claimNote" style="color:var(--grey);font-size:14px;margin:0 0 10px"></p>
+      <div id="claimList"></div>
+    </div>
+
+    <div class="card warn" id="reuseCard" style="display:none">
+      <h3>This photo has been reused</h3>
+      <p id="reuseTxt" style="margin:0;font-size:14.5px"></p>
+    </div>
+
+    <div class="card" id="graphCard" style="display:none">
+      <h3>What our database knows about this photo</h3>
+      <p id="graphNote" style="color:var(--grey);font-size:13.5px;margin:0 0 12px"></p>
+      <div id="graphBox" style="overflow-x:auto"></div>
+      <p style="color:var(--grey);font-size:12.5px;margin:12px 0 0">
+        Every photo we check is stored with the claims people attach to it and
+        the pages it really appears on. A photo with several unrelated claims
+        hanging off it is being recycled.
+      </p>
+    </div>
+
+    <div class="foot" id="foot"></div>
+    <div class="row"><button class="ghost" id="reset">Check another photo</button></div>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+let chosen = null;
+
+fetch('/api/health').then(r=>r.json()).then(h=>{
+  const off = Object.entries(h)
+    .filter(([k,v]) => ['qwen','search','sarvam','muril','graph'].includes(k) && !v)
+    .map(([k]) => k);
+  $('health').textContent = off.length ? 'not connected: ' + off.join(', ') : 'all services connected';
+}).catch(()=>{});
+
+$('drop').addEventListener('dragover', e => { e.preventDefault(); $('drop').classList.add('over'); });
+$('drop').addEventListener('dragleave', () => $('drop').classList.remove('over'));
+$('drop').addEventListener('drop', e => {
+  e.preventDefault(); $('drop').classList.remove('over');
+  if (e.dataTransfer.files[0]) take(e.dataTransfer.files[0]);
+});
+$('drop').addEventListener('click', () => $('file').click());
+$('btnFile').onclick = () => $('file').click();
+$('file').addEventListener('change', e => { if (e.target.files[0]) take(e.target.files[0]); });
+$('fileCam').addEventListener('change', e => { if (e.target.files[0]) take(e.target.files[0]); });
+
+/* ---------------------------------------------------------------- camera
+   getUserMedia needs a secure context: it works on localhost and on https,
+   but NOT on a plain http:// address from another device. When it is blocked
+   we fall back to <input capture="environment">, which opens the phone's own
+   camera app - so "Take a photo" always does something sensible.             */
+let stream = null, facing = 'environment';
+
+async function openCamera(){
+  $('camErr').textContent = '';
+  const secure = window.isSecureContext ||
+                 ['localhost','127.0.0.1'].includes(location.hostname);
+  if (!navigator.mediaDevices?.getUserMedia || !secure){
+    $('fileCam').click();                       // phone's own camera app
+    return;
+  }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 1920 } }, audio: false });
+    $('video').srcObject = stream;
+    $('choose').style.display = 'none';
+    $('camera').style.display = 'block';
+  } catch (e) {
+    $('fileCam').click();
+    $('camErr').textContent = 'Could not open the camera here (' + e.name + '), using your camera app instead.';
+  }
+}
+
+function closeCamera(){
+  if (stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
+  $('camera').style.display = 'none';
+  $('choose').style.display = 'block';
+}
+
+$('btnCam').onclick = openCamera;
+$('closeCam').onclick = closeCamera;
+$('flip').onclick = async () => {
+  facing = facing === 'environment' ? 'user' : 'environment';
+  if (stream){ stream.getTracks().forEach(t => t.stop()); stream = null; }
+  await openCamera();
+};
+$('snap').onclick = () => {
+  const v = $('video');
+  if (!v.videoWidth){ $('camErr').textContent = 'Camera is still starting, try again.'; return; }
+  const c = document.createElement('canvas');
+  c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  c.toBlob(b => {
+    closeCamera();
+    take(new File([b], 'camera.jpg', { type: 'image/jpeg' }));
+  }, 'image/jpeg', 0.92);
+};
+
+function take(f){
+  chosen = f;
+  $('img').src = URL.createObjectURL(f);
+  $('preview').style.display = 'block';
+  $('choose').style.display = 'none';
+  $('camera').style.display = 'none';
+  $('result').style.display = 'none';
+  $('err').textContent = '';
+}
+
+function backToStart(){
+  $('file').value = ''; $('fileCam').value = ''; chosen = null;
+  closeCamera();
+  $('preview').style.display = 'none';
+  $('result').style.display = 'none';
+  $('choose').style.display = 'block';
+}
+$('again').onclick = backToStart;
+$('reset').onclick = backToStart;
+
+function mark(k, state){
+  document.querySelectorAll('.step').forEach(s => {
+    if (s.dataset.k === k){ s.className = 'step ' + state; }
+  });
+}
+
+$('go').onclick = async () => {
+  if (!chosen) return;
+  $('go').disabled = true; $('err').textContent = '';
+  $('steps').style.display = 'block'; $('result').style.display = 'none';
+  ['read','search','decide','explain'].forEach(k => mark(k,''));
+
+  const seq = ['read','search','decide','explain'];
+  let i = 0; mark(seq[0],'on');
+  const tick = setInterval(() => {
+    if (i < seq.length - 1){ mark(seq[i],'done'); mark(seq[++i],'on'); }
+  }, 1400);
+
+  const fd = new FormData();
+  fd.append('file', chosen);
+  try {
+    const r = await fetch('/api/verify', { method:'POST', body: fd });
+    clearInterval(tick); seq.forEach(k => mark(k,'done'));
+    if (!r.ok){ throw new Error((await r.json()).detail || r.statusText); }
+    show(await r.json());
+  } catch (e) {
+    clearInterval(tick);
+    $('steps').style.display = 'none';
+    $('err').textContent = 'Could not check this: ' + e.message;
+  } finally { $('go').disabled = false; }
+};
+
+function show(d){
+  $('steps').style.display = 'none';
+  $('result').style.display = 'block';
+
+  const cls = { OUT_OF_CONTEXT:'v-out', IN_CONTEXT:'v-in', INSUFFICIENT_EVIDENCE:'v-un' }[d.verdict];
+  $('verdict').className = 'verdict ' + cls;
+  $('vh').textContent = d.headline;
+  $('vp').textContent = { OUT_OF_CONTEXT:'This photo is real, but it does not belong to this story.',
+                          IN_CONTEXT:'The photo and the caption look like the same event.',
+                          INSUFFICIENT_EVIDENCE:'We did not find enough proof, so we are not guessing.' }[d.verdict];
+
+  const pct = Math.round((d.confidence || 0) * 100);
+  $('bar').style.width = pct + '%';
+  $('barl').textContent = 'How sure we are: ' + pct + '%';
+
+  $('local').textContent = d.explanation_local || d.explanation_en;
+  $('english').textContent = d.explanation_local ? d.explanation_en : '';
+  $('english').style.display = d.explanation_local ? 'block' : 'none';
+
+  const list = $('evList'); list.innerHTML = '';
+  if (!d.evidence || !d.evidence.length){
+    list.innerHTML = '<span style="color:var(--grey);font-size:14px">No pages found for this photo.</span>';
+  } else {
+    d.evidence.forEach(e => {
+      const a = document.createElement('a');
+      a.className = 'ev'; a.href = e.url; a.target = '_blank'; a.rel = 'noopener';
+      const earliest = d.earliest && d.earliest.url === e.url;
+      let match = '';
+      const det = e.match_detail ? ' (' + esc(e.match_detail) + ')' : '';
+      if (e.same_photo === true)  match = ' · <span style="color:#5fd47c">same photo' + det + '</span>';
+      else if (e.same_photo === false) match = ' · <span style="color:#f0867d">different photo' + det + '</span>';
+      a.innerHTML = (earliest ? '<span class="pill">earliest trusted</span>' : '')
+        + '<b>' + esc(e.title || e.url) + '</b>'
+        + '<span>' + esc(e.domain) + (e.published ? ' · ' + e.published : ' · date unknown')
+        + ' · trust ' + e.credibility.toFixed(2) + match + '</span>';
+      list.appendChild(a);
+    });
+  }
+
+  // The claim, searched as text. Separate from the photo evidence on purpose:
+  // one answers where the picture came from, the other whether anybody
+  // reputable is reporting the story.
+  const cl = $('claimList'); cl.innerHTML = '';
+  const hasClaim = (d.claim_evidence && d.claim_evidence.length) || d.claim_note;
+  $('claimCard').style.display = hasClaim ? 'block' : 'none';
+  if (hasClaim){
+    $('claimNote').textContent = d.claim_note || '';
+    (d.claim_evidence || []).forEach(e => {
+      const a = document.createElement('a');
+      a.className = 'ev'; a.href = e.url; a.target = '_blank'; a.rel = 'noopener';
+      a.innerHTML = '<b>' + esc(e.title || e.url) + '</b>'
+        + '<span>' + esc(e.domain) + (e.published ? ' · ' + e.published : ' · date unknown')
+        + ' · trust ' + e.credibility.toFixed(2) + '</span>'
+        + (e.snippet ? '<span style="display:block;margin-top:4px;color:var(--grey)">'
+            + esc(e.snippet.slice(0,180)) + '</span>' : '');
+      cl.appendChild(a);
+    });
+  }
+
+  loadGraph(d.image_hash);
+
+  if (d.reused_count > 1){
+    $('reuseCard').style.display = 'block';
+    $('reuseTxt').textContent =
+      'We have now seen this same photograph attached to ' + d.reused_count +
+      ' different claims. A photo used for several unrelated stories is a strong sign of recycling.';
+  } else { $('reuseCard').style.display = 'none'; }
+
+  const t = d.timings_ms || {};
+  const bits = ['took ' + ((t.total||0)/1000).toFixed(1) + 's'];
+  if (d.read && d.read.language_name) bits.push('language: ' + d.read.language_name);
+  if (d.source === 'fixture') bits.push('served from saved demo case');
+  if (d.degraded && d.degraded.length) bits.push(d.degraded.join(' · '));
+  $('foot').textContent = bits.join('  —  ');
+}
+
+function esc(s){ const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+
+// ---- provenance graph -------------------------------------------------
+// Drawn as a fixed three-column layout rather than a force-directed blob.
+// The question a viewer is asking is "how many different claims hang off this
+// one photo", and a tidy fan answers it at a glance; a physics simulation
+// jiggles, overlaps its own labels and has to be explained before it can be
+// read. Deterministic layout also means the picture looks the same every time
+// it is shown, which matters when you are demonstrating it to someone.
+function esc2(t){ return String(t==null?'':t)
+  .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+
+function trim(t, n){ t = String(t||''); return t.length > n ? t.slice(0,n-1)+'…' : t; }
+
+function drawGraph(d){
+  const claims = (d.claims || []).filter(c => c && c.text);
+  const pages  = (d.pages  || []).filter(p => p && p.url);
+  if (!claims.length && !pages.length) return '';
+
+  const rowH = 46, pad = 26;
+  const rows = Math.max(claims.length, pages.length, 1);
+  const H = Math.max(240, pad*2 + rows*rowH);
+  const W = 920;
+  const midY = H/2;
+  const xSrc = 150, xPhoto = W/2, xClaim = W - 150;
+
+  const col = (items, x) => {
+    const n = items.length || 1;
+    const span = (n-1) * rowH;
+    return items.map((_, i) => ({ x, y: midY - span/2 + i*rowH }));
+  };
+  const sp = col(pages, xSrc), cp = col(claims, xClaim);
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px"
+    xmlns="http://www.w3.org/2000/svg" font-family="-apple-system,Segoe UI,Roboto,sans-serif">`;
+
+  // edges first so nodes sit on top
+  const edge = (x1,y1,x2,y2,colr) => {
+    const mx = (x1+x2)/2;
+    return `<path d="M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}"
+      fill="none" stroke="${colr}" stroke-width="1.6" opacity=".55"/>`;
+  };
+  sp.forEach(p => { svg += edge(p.x+6, p.y, xPhoto-58, midY, '#30ACEC'); });
+  cp.forEach(p => { svg += edge(xPhoto+58, midY, p.x-6, p.y,
+                    claims.length > 1 ? '#D9534F' : '#5A6672'); });
+
+  // the photo, in the middle
+  svg += `<g>
+    <rect x="${xPhoto-58}" y="${midY-26}" width="116" height="52" rx="10"
+      fill="#15618B" stroke="#30ACEC" stroke-width="1.5"/>
+    <text x="${xPhoto}" y="${midY-5}" text-anchor="middle" fill="#fff"
+      font-size="13" font-weight="700">this photo</text>
+    <text x="${xPhoto}" y="${midY+13}" text-anchor="middle" fill="#BFE3F7"
+      font-size="10.5">checked ${d.times_checked || 1}×</text>
+  </g>`;
+
+  // sources on the left
+  pages.forEach((pg, i) => {
+    const p = sp[i];
+    const label = trim(pg.domain || pg.url, 24);
+    const sub = pg.published ? pg.published : 'date unknown';
+    svg += `<g>
+      <rect x="${p.x-130}" y="${p.y-17}" width="136" height="34" rx="8"
+        fill="var(--pale)" stroke="var(--line)"/>
+      <text x="${p.x-122}" y="${p.y-2}" font-size="12" fill="var(--ink)">${esc2(label)}</text>
+      <text x="${p.x-122}" y="${p.y+12}" font-size="10" fill="var(--grey)">${esc2(sub)}</text>
+    </g>`;
+  });
+
+  // claims on the right
+  claims.forEach((cl, i) => {
+    const p = cp[i];
+    const many = claims.length > 1;
+    svg += `<g>
+      <rect x="${p.x-6}" y="${p.y-17}" width="146" height="34" rx="8"
+        fill="${many ? 'rgba(217,83,79,.13)' : 'var(--pale)'}"
+        stroke="${many ? '#D9534F' : 'var(--line)'}"/>
+      <text x="${p.x+4}" y="${p.y-2}" font-size="11.5" fill="var(--ink)">${esc2(trim(cl.text, 24))}</text>
+      <text x="${p.x+4}" y="${p.y+12}" font-size="10" fill="var(--grey)">${esc2(cl.language || 'claim')}</text>
+    </g>`;
+  });
+
+  svg += `<text x="${xSrc-124}" y="18" font-size="11" font-weight="700"
+            fill="var(--grey)" letter-spacing=".06em">APPEARS ON</text>`;
+  svg += `<text x="${xClaim-6}" y="18" font-size="11" font-weight="700"
+            fill="var(--grey)" letter-spacing=".06em">CLAIMED AS</text>`;
+  svg += '</svg>';
+  return svg;
+}
+
+async function loadGraph(phash){
+  const card = $('graphCard');
+  if (!phash){ card.style.display = 'none'; return; }
+  try {
+    const r = await fetch('/api/graph?phash=' + encodeURIComponent(phash));
+    const d = await r.json();
+    if (!d.enabled || !d.found){ card.style.display = 'none'; return; }
+    const svg = drawGraph(d);
+    if (!svg){ card.style.display = 'none'; return; }
+    $('graphBox').innerHTML = svg;
+    const n = (d.claims || []).length;
+    $('graphNote').textContent = n > 1
+      ? 'This photograph is stored against ' + n + ' different claims.'
+      : 'Stored with 1 claim so far. Check the same photo with another caption and it will appear here too.';
+    card.style.display = 'block';
+  } catch (e){ card.style.display = 'none'; }
+}
+
+</script>
+</body>
+</html>
